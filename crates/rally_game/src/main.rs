@@ -23,6 +23,7 @@ mod track_preview;
 mod weather_view;
 mod render;
 mod settings;
+mod spectate;
 mod ui;
 
 /// Android entry point: the Java activity (android/java) loads librally_game.so and miniquad
@@ -292,16 +293,6 @@ fn random_seed() -> u64 {
     (macroquad::miniquad::date::now() * 1000.0) as u64 % 1_000_000
 }
 
-/// The biome a seed will actually produce (reveals "Surprise!" on the loading screen)
-fn biome_reveal(i: usize, seed: u64) -> String {
-    if i == 0 {
-        let b = Biome::from_index((rally_core::rng::Rng::new(seed).next_u64() % 5) as usize);
-        b.style().name.to_string()
-    } else {
-        biome_name(i, seed)
-    }
-}
-
 fn biome_name(i: usize, seed: u64) -> String {
     if i == 0 {
         let _ = seed;
@@ -309,6 +300,20 @@ fn biome_name(i: usize, seed: u64) -> String {
     } else {
         ALL_BIOMES[i - 1].style().name.to_string()
     }
+}
+
+/// Short name of the track these params build: a named circuit, "<biome> <size>" for a
+/// random circuit, the biome for a rally route ("Surprise!" resolved the way the track does)
+fn track_label(p: &TrackParams) -> String {
+    let biome = p.biome.unwrap_or_else(|| Biome::from_index((rally_core::rng::Rng::new(p.seed).next_u64() % 5) as usize)).style().name.to_string();
+    if p.discipline == rally_core::track::Discipline::Circuit {
+        let named = rally_core::circuits::circuits().into_iter().find(|c| c.params.seed == p.seed && c.params.length_class == p.length_class && c.params.biome == p.biome);
+        return match named {
+            Some(c) => c.name,
+            None => format!("{} {}", biome, CIRCUIT_SIZES[(p.length_class as usize).min(3)]),
+        };
+    }
+    biome
 }
 
 fn paint_name(i: usize) -> &'static str {
@@ -334,6 +339,8 @@ struct TestHooks {
     no_hud: bool,
     /// Extra state to enter once a race has loaded: "pause" or "results" (fast-forwarded)
     after_load: Option<String>,
+    /// COZY_SPECTATE=1: online results start watching the race by themselves (once)
+    spectate: bool,
 }
 
 impl TestHooks {
@@ -347,6 +354,7 @@ impl TestHooks {
             split: get("COZY_SPLIT").is_some(),
             no_hud: get("COZY_NO_HUD").is_some(),
             after_load: None,
+            spectate: get("COZY_SPECTATE").is_some(),
         }
     }
 }
@@ -398,6 +406,10 @@ struct App {
     online: online::Online,
     /// Map of the track the setup screen's options will build
     preview: track_preview::TrackPreview,
+    /// The next race is a rerun of the last one, exactly as it was set up (Restart / Race again)
+    rerun: Option<SessionConfig>,
+    /// Online results: watching the friends still racing (spectate.rs)
+    spectate: Option<spectate::Spectate>,
 }
 
 impl App {
@@ -437,6 +449,10 @@ impl App {
         }
         if matches!(s, Screen::Title | Screen::Setup) {
             self.camp.active = None;
+        }
+        if s.is_menu() {
+            self.rerun = None;
+            self.spectate = None;
         }
         if s.is_menu() && self.session.is_none() {
             self.set_music(audio::Music::Menu);
@@ -493,16 +509,35 @@ impl App {
         self.tip = (self.tip + 1 + (random_seed() % 3) as usize) % TIPS.len();
     }
 
+    /// Run the race on screen again exactly as it was set up: the same track, cars, rules and
+    /// assists (pause menu Restart, results Race again, T in a campaign stage). A campaign run
+    /// re-arms its stage; anything else is queued for `finish_loading`, which would otherwise
+    /// build the Quick Race setup screen's race.
+    fn restart_race(&mut self) {
+        let Some(sess) = self.session.as_ref() else { return };
+        let cfg = sess.config.clone();
+        if cfg.mode == gameplay::GameMode::Campaign {
+            campaign_mode::request_restart();
+            campaign_mode::take_restart(&cfg);
+            self.camp.refresh_best();
+        } else {
+            self.rerun = Some(cfg);
+        }
+        self.start_race();
+    }
+
     fn finish_loading(&mut self) {
         self.end_session();
+        self.spectate = None;
         if let Some(a) = self.attract.take() {
             a.free(&mut self.gpu);
         }
         // [gameplay] a campaign stage queued by campaign_mode::start_stage wins
         let assist = ASSISTS[self.setup.assists].1;
+        let rerun = self.rerun.take();
         let mut cfg = match self.online.take_config(assist) {
             Some(c) => c,
-            None => campaign_mode::take_pending_config().unwrap_or_else(|| self.setup.config()),
+            None => rerun.or_else(campaign_mode::take_pending_config).unwrap_or_else(|| self.setup.config()),
         };
         if self.hooks.after_load.as_deref() == Some("results") {
             cfg.laps = 1;
@@ -933,8 +968,12 @@ impl App {
                 let label = if players == 2 { format!("P{} car", p + 1) } else { "Car".into() };
                 let allowed = self.setup.allowed_cars();
                 let pos = allowed.iter().position(|c| *c == self.setup.cars[p]).unwrap_or(0);
-                let d = selector(&mut self.focus, &label, specs[self.setup.cars[p]].name, ax, ay, cw, rh, [PEACH, SKY][p]);
-                self.setup.cars[p] = allowed[wrap(pos, d, allowed.len())];
+                if allowed.len() > 1 {
+                    let d = selector(&mut self.focus, &label, specs[self.setup.cars[p]].name, ax, ay, cw, rh, [PEACH, SKY][p]);
+                    self.setup.cars[p] = allowed[wrap(pos, d, allowed.len())];
+                } else {
+                    selector_locked(&mut self.focus, &label, specs[self.setup.cars[p]].name, "only car", ax, ay, cw, rh, [PEACH, SKY][p]);
+                }
                 ay += step;
                 let paint = self.setup.paints[p];
                 let d = selector_swatch(&mut self.focus, if players == 2 { &["P1 paint", "P2 paint"][p] } else { "Paint" }, paint_name(paint), Some(rgb3(models::PAINTS[paint])), ax, ay, cw, rh, [PEACH, SKY][p]);
@@ -1294,6 +1333,23 @@ impl App {
         }
     }
 
+    /// Settings opened over a race whose assist level can't change: (level name, reason)
+    fn race_assists_lock(&self) -> Option<(&'static str, &'static str)> {
+        if self.settings_from != Screen::Race {
+            return None;
+        }
+        let sess = self.session.as_ref()?;
+        let why = if sess.config.mode == gameplay::GameMode::Campaign {
+            "kept for this run"
+        } else if sess.config.online.as_ref().is_some_and(|g| g.assists_fixed) {
+            "race rules"
+        } else {
+            return None;
+        };
+        let name = ASSISTS.iter().min_by(|a, b| (a.1 - sess.config.assist_level).abs().total_cmp(&(b.1 - sess.config.assist_level).abs())).map_or("Normal", |a| a.0);
+        Some((name, why))
+    }
+
     fn settings_screen(&mut self) {
         let over_race = self.settings_from == Screen::Race && self.session.is_some();
         if over_race {
@@ -1353,8 +1409,15 @@ impl App {
         let mut ry = y + 96.0 * s;
         header("Driving", rx, ry);
         ry += 14.0 * s;
-        let d = selector(&mut self.focus, "Assists", settings::ASSIST_NAMES[st.assists], rx, ry, cw, rh, MINT);
-        st.assists = ((st.assists as i32 + d).rem_euclid(settings::ASSIST_NAMES.len() as i32)) as usize;
+        // over a race whose assists can't change (campaign runs keep the level they started
+        // with, online rules can fix one level for everyone): show that level, locked
+        match self.race_assists_lock() {
+            Some((name, why)) => selector_locked(&mut self.focus, "Assists", name, why, rx, ry, cw, rh, MINT),
+            None => {
+                let d = selector(&mut self.focus, "Assists", settings::ASSIST_NAMES[st.assists], rx, ry, cw, rh, MINT);
+                st.assists = ((st.assists as i32 + d).rem_euclid(settings::ASSIST_NAMES.len() as i32)) as usize;
+            }
+        }
         ry += step;
         let d = selector(&mut self.focus, "Camera", settings::CAMERA_NAMES[st.camera], rx, ry, cw, rh, MINT);
         st.camera = ((st.camera as i32 + d).rem_euclid(settings::CAMERA_NAMES.len() as i32)) as usize;
@@ -1401,8 +1464,10 @@ impl App {
                     for p in sess.players.iter_mut() {
                         p.cam.mode = cam;
                     }
-                    // campaign runs keep the assists they started with (times are tagged with them)
-                    if sess.config.mode != gameplay::GameMode::Campaign {
+                    // campaign runs keep the assists they started with (times are tagged with
+                    // them), and online rules may fix one level for everyone
+                    let fixed = sess.config.mode == gameplay::GameMode::Campaign || sess.config.online.as_ref().is_some_and(|g| g.assists_fixed);
+                    if !fixed {
                         let lvl = ASSISTS[st.assists].1;
                         sess.config.assist_level = lvl;
                         for p in sess.players.iter() {
@@ -1412,7 +1477,8 @@ impl App {
                 }
                 self.screen = Screen::Race;
                 self.pause_focus = Focus::default();
-                self.pause_focus.index = 2;
+                // back on the Settings button (online menus have no Restart above it)
+                self.pause_focus.index = if self.online.in_race() { 1 } else { 2 };
             } else {
                 self.goto(to);
             }
@@ -1506,6 +1572,7 @@ impl App {
         self.online.post_update(sess, dt);
         // [gameplay] campaign instant restart (T)
         if campaign_mode::take_restart(&sess.config) {
+            self.camp.refresh_best();
             self.start_race();
             return;
         }
@@ -1595,12 +1662,18 @@ impl App {
                 audio::ui_sound(audio::UiSound::Select);
             }
         }
+        // online: a few seconds after you cross the line, the results (live standings, and the
+        // friends still racing can be watched from there) instead of your car on autopilot
+        let home = self.online.in_race() && sess.players.first().is_some_and(|p| {
+            let r = &sess.world.race;
+            r.racers[p.car].finished && r.racers[p.car].finish_time.is_some_and(|t| r.clock - t > 3.0)
+        });
         let paused = sess.paused;
         if paused {
             self.pause_menu();
         } else if sess.is_over() && self.camp.active.is_some() {
             self.stage_over();
-        } else if sess.is_over() {
+        } else if sess.is_over() || home {
             let car = sess.players.first().map(|p| p.car).unwrap_or(0);
             self.results_cine = Cinematic::orbit(car);
             self.results_cine.frame = vec2(-0.45, 0.42);
@@ -1643,8 +1716,11 @@ impl App {
         let sh = screen_height();
         rounded_rect_gradient(0.0, 0.0, sw, sh, 0.0, Color::new(0.24, 0.18, 0.3, 0.30), Color::new(0.24, 0.18, 0.3, 0.45));
         let s = scale();
+        // online races can't be restarted (everyone races the same one) and don't stop while
+        // this menu is open: no Restart button, a note instead
+        let online = self.online.in_race();
         let w = 380.0 * s;
-        let h = 410.0 * s;
+        let h = if online { 380.0 } else { 410.0 } * s;
         let x = (sw - w) * 0.5;
         let y = (sh - h) * 0.5;
         panel(x, y, w, h);
@@ -1660,7 +1736,7 @@ impl App {
         }
         let mut f = std::mem::take(&mut self.pause_focus);
         let fresh = f.is_fresh();
-        f.begin(4);
+        f.begin(if online { 3 } else { 4 });
         if fresh {
             // the press that opened the menu must not also act on it: Start is "accept" on pads
             // (it activated the focused Resume, so the menu closed at once) and Esc is "back"
@@ -1672,11 +1748,19 @@ impl App {
         let bw = w - 60.0 * s;
         let bh = 54.0 * s;
         let bx = x + 30.0 * s;
-        let resume = button_back(&mut f, "Resume", bx, y + 112.0 * s, bw, bh, MINT);
-        let online = self.online.in_race();
-        let restart = button(&mut f, if online { "Racing online" } else { "Restart" }, bx, y + 180.0 * s, bw, bh, BUTTER) && !online;
-        let sett = button(&mut f, "Settings", bx, y + 248.0 * s, bw, bh, SKY);
-        let quit = button_back(&mut f, if online { "Leave race" } else { "Quit to menu" }, bx, y + 316.0 * s, bw, bh, PEACH);
+        let mut by = y + 112.0 * s;
+        let resume = button_back(&mut f, "Resume", bx, by, bw, bh, MINT);
+        by += 68.0 * s;
+        let restart = !online && button(&mut f, "Restart", bx, by, bw, bh, BUTTER);
+        if !online {
+            by += 68.0 * s;
+        }
+        let sett = button(&mut f, "Settings", bx, by, bw, bh, SKY);
+        by += 68.0 * s;
+        let quit = button_back(&mut f, if online { "Leave race" } else { "Quit to menu" }, bx, by, bw, bh, PEACH);
+        if online {
+            text_mid("Online races keep going - your car brakes", x + w * 0.5, by + bh + 26.0 * s, 16.0 * s, INK_SOFT);
+        }
         self.pause_focus = f;
         if back && !resume {
             audio::ui_sound(audio::UiSound::Back);
@@ -1687,7 +1771,7 @@ impl App {
             }
         }
         if restart {
-            self.start_race();
+            self.restart_race();
         }
         if sett {
             self.settings_from = Screen::Race;
@@ -1708,10 +1792,25 @@ impl App {
         self.online.pre_update(sess, dt);
         sess.update(dt, None);
         self.online.post_update(sess, dt);
-        self.results_cine.update(sess, dt);
+        if self.spectate.is_some() {
+            // spectating: player 1's chase camera on the watched car
+            sess.cam_override = None;
+        } else {
+            self.results_cine.update(sess, dt);
+        }
         let horizon = sess.scene.sky_horizon;
         clear_background(Color::new(horizon[0], horizon[1], horizon[2], 1.0));
         sess.draw_3d(&mut self.gpu, |_, _, _| {});
+        if let Some(mut sp) = self.spectate.take() {
+            match sp.frame(sess, &mut self.focus, self.online.official()) {
+                spectate::Action::Results => {
+                    spectate::Spectate::stop(sess);
+                    self.focus = Focus::default();
+                }
+                spectate::Action::None => self.spectate = Some(sp),
+            }
+            return;
+        }
         let sess = self.session.as_ref().unwrap();
         let s = scale();
         let sw = screen_width();
@@ -1721,7 +1820,9 @@ impl App {
         rounded_rect_gradient(0.0, 0.0, sw, sh, 0.0, Color::new(0.24, 0.18, 0.3, 0.05 * fade), Color::new(0.24, 0.18, 0.3, 0.35 * fade));
         let order = sess.world.race.standings();
         let local: Vec<usize> = sess.players.iter().map(|p| p.car).collect();
-        let local_podium = order.iter().take(3).any(|c| local.contains(c));
+        // a podium needs a finish (online, a DNF can still be "2nd of 2")
+        let local_podium = order.iter().take(3).any(|c| local.contains(c) && sess.world.race.racers[*c].finish_time.is_some());
+        let local_dnf = local.iter().all(|&c| sess.world.race.racers[c].finish_time.is_none());
         if local_podium {
             confetti(t);
         }
@@ -1729,6 +1830,7 @@ impl App {
         let ty = 56.0 * s;
         let title_k = pop(t * 1.2);
         let headline = match order.iter().position(|c| local.contains(c)) {
+            _ if local_dnf => "Did not finish",
             Some(0) => "You win!",
             Some(1) | Some(2) => "On the podium!",
             _ => "Race complete",
@@ -1796,6 +1898,7 @@ impl App {
             }
         }
         let winner_time = order.first().and_then(|&c| sess.world.race.racers[c].finish_time);
+        let live = self.online.in_race() && !self.online.official();
         let fastest = sess.world.race.racers.iter().filter_map(|r| r.best_lap).fold(f32::MAX, f32::min);
         for (row, &i) in order.iter().enumerate() {
             let r = &sess.world.race.racers[i];
@@ -1819,6 +1922,8 @@ impl App {
             let time = match (r.finish_time, winner_time) {
                 (Some(ft), Some(wt)) if row > 0 => format!("+{:.2}", ft - wt),
                 (Some(ft), _) => format_time(ft),
+                // online: friends still out on track until the server calls the race
+                _ if live => "racing".into(),
                 _ => "DNF".into(),
             };
             text(&time, cols[3], mid_baseline(mid, fs), fs, ink);
@@ -1839,11 +1944,41 @@ impl App {
         let bw = (tw - 32.0 * s) / 3.0;
         let bh = 52.0 * s;
         if self.online.in_race() || self.online.connected() {
-            let official = self.online.race.as_ref().is_some_and(|r| r.official.is_some());
-            text(if official { "Official times from the server" } else { "Waiting for everyone to finish..." }, tx, by - 8.0 * s, 16.0 * s, INK_SOFT);
-            self.focus.begin(1);
-            if button(&mut self.focus, "Back to lobby", tx, by, tw, bh, MINT) || self.focus.back {
+            let official = self.online.official();
+            // friends still out on track can be watched (spectate.rs)
+            let racing = if live { spectate::still_racing(sess) } else { Vec::new() };
+            let status = if official || !self.online.in_race() {
+                "Official times from the server".to_string()
+            } else if racing.is_empty() {
+                "Waiting for the official times...".to_string()
+            } else {
+                format!("Still racing: {}", racing.iter().map(|&c| sess.names[c].as_str()).collect::<Vec<_>>().join(", "))
+            };
+            let fs = (16.0 * s).min(tw / text_size(&status, 16.0 * s).x.max(1.0) * 16.0 * s);
+            text_outlined(&status, tx, by - 10.0 * s, fs, CREAM);
+            let (mut watch, lobby);
+            if racing.is_empty() {
+                self.focus.begin(1);
+                watch = false;
+                lobby = button(&mut self.focus, "Back to lobby", tx, by, tw, bh, MINT);
+            } else {
+                let half = (tw - 16.0 * s) * 0.5;
+                self.focus.begin(2);
+                watch = button(&mut self.focus, "Watch the race", tx, by, half, bh, SKY);
+                lobby = button(&mut self.focus, "Back to lobby", tx + half + 16.0 * s, by, half, bh, MINT);
+            }
+            if !racing.is_empty() && self.hooks.spectate {
+                self.hooks.spectate = false;
+                watch = true;
+            }
+            if lobby || self.focus.back {
+                watch = false;
                 self.goto(Screen::Online);
+            }
+            if watch {
+                if let Some(sess) = self.session.as_mut() {
+                    self.spectate = spectate::Spectate::start(sess, &mut self.focus);
+                }
             }
             return;
         }
@@ -1852,7 +1987,7 @@ impl App {
         let new_track = button(&mut self.focus, "New track", tx + bw + 16.0 * s, by, bw, bh, BUTTER);
         let menu = button_back(&mut self.focus, "Menu", tx + 2.0 * (bw + 16.0 * s), by, bw, bh, PEACH);
         if again {
-            self.start_race();
+            self.restart_race();
         }
         if new_track {
             self.setup.seed = random_seed();
@@ -1866,6 +2001,21 @@ impl App {
         }
     }
 
+    /// What the loading screen is building: the race `finish_loading` will pick up (online
+    /// start, campaign event, rerun, else the setup screen's)
+    fn upcoming_label(&self) -> String {
+        if let Some(st) = &self.online.pending_start {
+            return track_label(&st.settings.track);
+        }
+        if let Some(def) = &self.camp.active {
+            return def.name.clone();
+        }
+        match &self.rerun {
+            Some(cfg) => track_label(&cfg.track),
+            None => track_label(&self.setup.track_params()),
+        }
+    }
+
     fn loading(&mut self) {
         cozy_background(get_time() as f32);
         let s = scale();
@@ -1873,11 +2023,7 @@ impl App {
         let cy = screen_height() * 0.45;
         wheel_icon(cx, cy - 70.0 * s, 34.0 * s, get_time() as f32 * 4.0);
         text_outlined_centered("Building your track...", cx, cy + 10.0 * s, 46.0 * s, CREAM);
-        let what = match (self.setup.is_circuit(), self.setup.named_circuit()) {
-            (true, Some(c)) => c.name,
-            (true, None) => format!("{} {}", biome_reveal(self.setup.biome, self.setup.seed), CIRCUIT_SIZES[self.setup.circuit_size.min(3)]),
-            _ => biome_reveal(self.setup.biome, self.setup.seed),
-        };
+        let what = self.upcoming_label();
         text_mid(&what, cx, cy + 46.0 * s, 26.0 * s, INK);
         let tip = format!("Tip: {}", TIPS[self.tip % TIPS.len()]);
         let w = text_size(&tip, 20.0 * s).x + 40.0 * s;
@@ -2035,6 +2181,8 @@ async fn main() {
         camp: campaign_screens::CampState::new(),
         online: online::Online::new(),
         preview: Default::default(),
+        rerun: None,
+        spectate: None,
         hooks,
     };
     app.set_music(audio::Music::Menu);

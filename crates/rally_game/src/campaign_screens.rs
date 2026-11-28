@@ -95,6 +95,13 @@ impl CampState {
         ok
     }
 
+    /// Restarting the active stage: its best run may have improved since it began
+    pub fn refresh_best(&mut self) {
+        if let Some(def) = &self.active {
+            self.prev_best = best_run(&def.id);
+        }
+    }
+
     /// (best time, best splits, medal targets) for the stage HUD
     pub fn hud_reference(&self) -> (Option<f32>, Vec<f32>, Option<MedalTimes>) {
         let Some(def) = &self.active else { return (None, Vec::new(), None) };
@@ -698,8 +705,13 @@ impl App {
         let mut ry = by0 + 18.0 * s;
         let rw = lw - 52.0 * s;
         let pos = allowed.iter().position(|c| *c == self.camp.car).unwrap_or(0);
-        let d = selector(&mut self.focus, "Car", specs[self.camp.car].name, px, ry, rw, rh, PEACH);
-        self.camp.car = allowed[((pos as i32 + d).rem_euclid(allowed.len() as i32)) as usize];
+        if allowed.len() > 1 {
+            let d = selector(&mut self.focus, "Car", specs[self.camp.car].name, px, ry, rw, rh, PEACH);
+            self.camp.car = allowed[((pos as i32 + d).rem_euclid(allowed.len() as i32)) as usize];
+        } else {
+            // a one-make event: the car is part of the challenge
+            selector_locked(&mut self.focus, "Car", specs[self.camp.car].name, "set by this event", px, ry, rw, rh, PEACH);
+        }
         ry += step;
         let paint = self.camp.paint % models::PAINTS.len();
         let d = selector_swatch(&mut self.focus, "Paint", crate::paint_name(paint), Some(rgb3(models::PAINTS[paint])), px, ry, rw, rh, PEACH);

@@ -47,5 +47,6 @@ pub fn look_at(track: &Track, s: f32, time: f32) -> WeatherLook {
         flash: lightning(&w, time),
         dusty: track.biome == Biome::Desert && w.precipitation < 0.1,
         wet_roads: timed || w.ice > 0.0,
+        beam: 0.0,
     }
 }

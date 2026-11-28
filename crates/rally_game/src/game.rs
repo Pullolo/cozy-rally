@@ -81,6 +81,9 @@ pub struct RaceSession {
     pub hold: bool,
     /// Night race state (headlamps, beams, fireflies); None by day
     pub night: Option<crate::night::Night>,
+    /// Online, after finishing: player 1's camera follows this car instead of their own
+    /// (`set_spectate`); their own car keeps coasting on autopilot
+    pub spectate: Option<usize>,
 }
 
 const AI_NAMES: [&str; 8] = ["Hazel", "Juniper", "Basil", "Clover", "Fern", "Rowan", "Maple", "Pebble"];
@@ -179,7 +182,7 @@ impl RaceSession {
         let night = config.track.night.then(|| crate::night::Night::new(world.cars.len(), &track, config.track.seed));
         let fx = Fx::new(&world);
         let tt = crate::gameplay::session_start(&config, &local_cars, gpu); // [gameplay]
-        RaceSession { config, world, scene, cars, names, ais, players, alpha: 0.0, time: 0.0, frame_events: Vec::new(), paused: false, fx, tt, paints, cam_override: None, hold: false, night }
+        RaceSession { config, world, scene, cars, names, ais, players, alpha: 0.0, time: 0.0, frame_events: Vec::new(), paused: false, fx, tt, paints, cam_override: None, hold: false, night, spectate: None }
     }
 
     pub fn free(self, gpu: &mut Gpu) {
@@ -199,6 +202,22 @@ impl RaceSession {
 
     pub fn track(&self) -> &Track {
         &self.world.track
+    }
+
+    /// The car viewport `player` looks at: their own, or the car player 1 is spectating
+    pub fn view_car(&self, player: usize) -> usize {
+        let own = self.players.get(player).map_or(0, |p| p.car);
+        if player == 0 { self.spectate.filter(|&c| c < self.world.cars.len()).unwrap_or(own) } else { own }
+    }
+
+    /// Watch another car with player 1's camera (None = back to your own car)
+    pub fn set_spectate(&mut self, car: Option<usize>) {
+        if self.spectate != car {
+            self.spectate = car;
+            if let Some(p) = self.players.first_mut() {
+                p.cam.snap();
+            }
+        }
     }
 
     /// `touch` provides extra input for player 0 (on-screen controls)
@@ -280,9 +299,11 @@ impl RaceSession {
                 _ => {}
             }
         }
-        for p in self.players.iter_mut() {
-            let (pos, _) = interp(&self.world.cars[p.car], self.alpha);
-            p.cam.update(pos, &self.world.cars[p.car], &track, dt);
+        let spectate = self.spectate.filter(|&c| c < self.world.cars.len());
+        for (i, p) in self.players.iter_mut().enumerate() {
+            let c = if i == 0 { spectate.unwrap_or(p.car) } else { p.car };
+            let (pos, _) = interp(&self.world.cars[c], self.alpha);
+            p.cam.update(pos, &self.world.cars[c], &track, dt);
         }
         if let Some(n) = self.night.as_mut() {
             let local: Vec<usize> = self.players.iter().map(|p| p.car).collect();
@@ -294,7 +315,7 @@ impl RaceSession {
                     n.high[c] = !near;
                 }
             }
-            let eye = self.cam_override.map(|c| c.0).or_else(|| self.players.first().map(|p| self.world.cars[p.car].pos));
+            let eye = self.cam_override.map(|c| c.0).or_else(|| self.players.first().map(|p| self.world.cars[spectate.unwrap_or(p.car)].pos));
             n.update(&self.frame_events, &local, dt, eye, &track, self.time);
         }
         self.fx.update(&self.world, &self.frame_events, self.alpha, dt);
@@ -378,16 +399,20 @@ impl RaceSession {
         let shadows = gpu.begin_frame(crate::render::quality());
         for (i, vp) in vps.iter().enumerate() {
             let view = self.view_for(i, vp);
-            // each player's weather comes from their own position on the stage
-            let s = debug_cam_s(self.track()).unwrap_or_else(|| self.players.get(i).map_or(0.0, |p| self.world.race.racers[p.car].s));
-            gpu.set_weather(crate::render::weather::look_at(&self.world.track, s, self.time));
+            // each player's weather comes from their own position on the stage (or the
+            // position of the car they are watching)
+            let viewer = if self.cam_override.is_some() || i >= self.players.len() { None } else { Some(self.view_car(i)) };
+            let s = debug_cam_s(self.track()).unwrap_or_else(|| viewer.map_or(0.0, |c| self.world.race.racers[c].s));
+            let mut look = crate::render::weather::look_at(&self.world.track, s, self.time);
             match &self.night {
                 Some(n) => {
-                    let viewer = if self.cam_override.is_some() { None } else { self.players.get(i).map(|p| p.car) };
+                    // high beams reach a little further through heavy rain (viewer's own lamps)
+                    look.beam = viewer.map_or(0.0, |c| n.rain_reach(c, look.precip));
                     gpu.set_lights(&n.lights(self, viewer, view.eye));
                 }
                 None => gpu.set_lights(&[]),
             }
+            gpu.set_weather(look);
             if shadows {
                 if let Some(light) = gpu.begin_shadow(&view, &self.scene.env) {
                     self.scene.draw_shadow_casters(gpu, &light, view.eye);

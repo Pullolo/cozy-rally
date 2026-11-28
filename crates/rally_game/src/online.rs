@@ -19,6 +19,8 @@ pub struct OnlineGrid {
     pub entries: Vec<GridEntry>,
     pub my_id: PlayerId,
     pub contact: bool,
+    /// The leader fixed one assist level for everyone (can't be changed mid-race)
+    pub assists_fixed: bool,
 }
 
 pub struct OnlineRace {
@@ -154,7 +156,7 @@ impl Online {
             ai_skill: 0.7,
             assist_level,
             mode: crate::gameplay::GameMode::Race,
-            online: Some(OnlineGrid { entries: grid, my_id, contact: s.settings.contact }),
+            online: Some(OnlineGrid { entries: grid, my_id, contact: s.settings.contact, assists_fixed: s.settings.assists.is_some() }),
         })
     }
 
@@ -162,6 +164,9 @@ impl Online {
     pub fn session_ready(&mut self, sess: &mut RaceSession) {
         if let Some(r) = &self.race {
             sess.hold = true;
+            // the server ends online races (RaceOver, 60 s after the first finisher): the local
+            // grace only backs it up, so nobody still racing is cut off early
+            sess.world.race.finish_grace = 90.0;
             let id = r.race_id;
             self.send(&ClientMsg::Loaded { race_id: id });
         }
@@ -218,6 +223,7 @@ impl Online {
                         }
                     }
                     r.official = Some(results);
+                    sess.world.race.call_finish();
                 }
                 _ => {}
             }
@@ -258,6 +264,11 @@ impl Online {
         for m in out {
             self.send(&m);
         }
+    }
+
+    /// The server's official results are in (the race is over for everyone)
+    pub fn official(&self) -> bool {
+        self.race.as_ref().is_some_and(|r| r.official.is_some())
     }
 
     /// In-race status line: waiting at the line, or a friend whose car went quiet
@@ -490,10 +501,16 @@ impl Online {
             if let Some(c) = same_car {
                 *car = c;
             }
-            let label = if same_car.is_some() { format!("{} (all)", car_name(*car as u8)) } else { car_name(*car as u8).to_string() };
-            let d = selector(focus, "Car", &label, ix, fy, half, rh, PEACH);
-            if d != 0 && !allowed.is_empty() && same_car.is_none() {
-                *car = allowed[(pos as i32 + d).rem_euclid(allowed.len() as i32) as usize];
+            if same_car.is_some() {
+                // the leader's rules put everyone in this car
+                selector_locked(focus, "Car", car_name(*car as u8), "everyone", ix, fy, half, rh, PEACH);
+            } else if allowed.len() <= 1 {
+                selector_locked(focus, "Car", car_name(*car as u8), "", ix, fy, half, rh, PEACH);
+            } else {
+                let d = selector(focus, "Car", car_name(*car as u8), ix, fy, half, rh, PEACH);
+                if d != 0 {
+                    *car = allowed[(pos as i32 + d).rem_euclid(allowed.len() as i32) as usize];
+                }
             }
             let d = selector_swatch(focus, "Paint", "", Some(rgb3(PAINTS[*paint % PAINTS.len()])), ix + half + 16.0 * s, fy, half, rh, PEACH);
             *paint = (*paint as i32 + d).rem_euclid(PAINTS.len() as i32) as usize;
@@ -520,8 +537,9 @@ impl Online {
         let by = fy.max(y + h - rh - 28.0 * s).min(y + h - rh - 12.0 * s);
         let leave = button_back(focus, "Leave", ix, by, half, rh, CREAM);
         if leader {
-            let label = if settings.is_none() { "Pick a race first" } else if race_running { "Race running" } else if all_ready { "Start race!" } else { "Start (not all ready)" };
-            if button(focus, label, ix + half + 16.0 * s, by, half, rh, PEACH) && settings.is_some() && !race_running {
+            if settings.is_none() || race_running {
+                button_disabled(focus, if race_running { "Race running" } else { "Pick a race first" }, ix + half + 16.0 * s, by, half, rh, PEACH);
+            } else if button(focus, if all_ready { "Start race!" } else { "Start (not all ready)" }, ix + half + 16.0 * s, by, half, rh, PEACH) {
                 self.send(&ClientMsg::StartRace);
             }
         } else if has_race {

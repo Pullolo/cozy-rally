@@ -243,7 +243,13 @@ pub struct WeatherLook {
     pub dusty: bool,
     /// Roads get wet in the shader too (time-based weather: the baked road is dry)
     pub wet_roads: bool,
+    /// 0..1 the viewer's high beams reach through the rain at night (thins the fog a little,
+    /// so high beam shows more of the road than low beam in a downpour)
+    pub beam: f32,
 }
+
+/// How much of the fog a full high beam cuts through (0.3 = ~40% further in a downpour)
+pub const HIGH_BEAM_FOG_CUT: f32 = 0.3;
 
 impl WeatherLook {
     pub fn is_clear(&self) -> bool {
@@ -282,6 +288,7 @@ impl WeatherLook {
         let thick = thick * thick * (3.0 - 2.0 * thick);
         // (an absolute floor: circuits have much clearer base air than rally stages)
         e.fog_density = (env.fog_density * (1.0 + 7.5 * self.fog + 1.8 * self.precip + 16.0 * thick)).max(0.1 * thick);
+        e.fog_density *= 1.0 - HIGH_BEAM_FOG_CUT * self.beam.clamp(0.0, 1.0);
         if self.flash > 0.0 {
             let f = self.flash;
             e.ambient = [e.ambient[0] + 0.55 * f, e.ambient[1] + 0.57 * f, e.ambient[2] + 0.65 * f];

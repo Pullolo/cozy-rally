@@ -5,6 +5,8 @@
 //! can actually read of the road is what your own lamps reach. Low beam is wide and short
 //! (~55 m); high beam reaches ~115 m but is narrow, so it shows the next corner early and
 //! leaves the verges dark. Crests are blind: the beams point at the sky until the nose drops.
+//! In heavy rain the murk closes in; high beam cuts a little further through it than low beam
+//! (`rain_reach` -> `WeatherLook::beam` thins the fog of that car's own view).
 use crate::game::{interp, RaceSession};
 use crate::render::gpu::{DrawParams, Environment, Gpu, SpotLight, View, MAX_LIGHTS};
 use crate::render::mesh::{rgba, Vertex};
@@ -39,6 +41,8 @@ pub struct Night {
     power: f32,
     /// Circuit floodlight masts (lit zones only)
     posts: Vec<PostLight>,
+    /// Per car: 0..1 high beam brought up to full (eases in / out over ~0.3 s), times lamp health
+    beam_reach: Vec<f32>,
 }
 
 /// A circuit floodlight: head position and where it is aimed (the nearest bit of track)
@@ -85,7 +89,7 @@ impl Night {
             Biome::Coast => [0.55, 1.0, 0.85],
             _ => [0.85, 1.0, 0.45],
         };
-        Night { lamps: vec![[1.0, 1.0]; cars], high: vec![std::env::var("COZY_HIGHBEAM").is_ok_and(|v| v == "1"); cars], lamp_msg: vec![f32::INFINITY; cars], fireflies: Vec::new(), firefly_color, seed: seed as u32, posts, power: match biome {
+        Night { lamps: vec![[1.0, 1.0]; cars], high: vec![std::env::var("COZY_HIGHBEAM").is_ok_and(|v| v == "1"); cars], lamp_msg: vec![f32::INFINITY; cars], fireflies: Vec::new(), firefly_color, seed: seed as u32, posts, beam_reach: vec![0.0; cars], power: match biome {
             Biome::Snow | Biome::Taiga => 0.62,
             Biome::Desert => 0.82,
             _ => 1.0,
@@ -94,6 +98,14 @@ impl Night {
 
     pub fn high_beam(&self, car: usize) -> bool {
         self.high.get(car).copied().unwrap_or(false)
+    }
+
+    /// 0..1 how far `car`'s lamps cut through the rain for its own view (`WeatherLook::beam`):
+    /// only high beam does, the more the heavier the rain (a downpour gets all of it)
+    pub fn rain_reach(&self, car: usize, precip: f32) -> f32 {
+        let heavy = ((precip - 0.4) / 0.6).clamp(0.0, 1.0);
+        let heavy = heavy * heavy * (3.0 - 2.0 * heavy);
+        self.beam_reach.get(car).copied().unwrap_or(0.0) * heavy
     }
 
     /// Lamp flicker while a broken lamp sputters back (0 dark .. 1 full)
@@ -133,6 +145,10 @@ impl Night {
                 *h = (*h + dt / LAMP_RECOVER).min(1.0);
             }
             self.lamp_msg[c] += dt;
+            // the fog thins smoothly as the high beam comes on (a smashed lamp reaches less)
+            let want = if self.high[c] { (l[0] + l[1]) * 0.5 } else { 0.0 };
+            let r = &mut self.beam_reach[c];
+            *r += (want - *r) * (1.0 - (-dt * 6.0).exp());
         }
         let _ = local_cars;
         self.update_fireflies(eye, track, dt, time);

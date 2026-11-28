@@ -264,7 +264,8 @@ pub fn race_frame(session: &crate::game::RaceSession, dt: f32) {
         return;
     }
     let listeners: Vec<bridge::Listener> = session.players.iter().map(|p| bridge::Listener { eye: p.cam.eye, target: p.cam.target }).collect();
-    let locals: Vec<usize> = session.players.iter().map(|p| p.car).collect();
+    // the car each camera follows is "yours" (spectating: the car being watched)
+    let locals: Vec<usize> = (0..session.players.len()).map(|i| session.view_car(i)).collect();
     if let Ok(mut b) = BRIDGE.lock() {
         b.frame(&session.world, &locals, &listeners, &session.frame_events, session.paused, dt, cues, &mut send);
     }

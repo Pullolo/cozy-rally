@@ -295,6 +295,13 @@ impl Race {
         order
     }
 
+    /// End the race on the next update (online: the server called it), whoever is still out
+    pub fn call_finish(&mut self) {
+        if self.is_racing() {
+            self.grace_timer = Some(0.0);
+        }
+    }
+
     /// Mark a racer finished (e.g. remote player reported a finish)
     pub fn force_finish(&mut self, car: usize, time: f32) {
         let r = &mut self.racers[car];

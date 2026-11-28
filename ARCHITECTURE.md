@@ -81,6 +81,9 @@ crates/rally_game/   macroquad app
                    picks the race in the Setup screen in its online mode (`setup_for_online`:
                    rules column, big map, "Set race"); RaceSettings carries the rules (contact,
                    forced assists, same car) that `take_config` applies on every client
+  spectate.rs      online, after you finish: results show live standings and "Watch the race" puts
+                   player 1's chase camera on a friend still racing (RaceSession::spectate /
+                   view_car: camera, weather, lamps and engine sound follow the watched car)
   track_preview.rs background Track::generate of the setup screen's options (setup map/card)
   (circuits)       floodlit zones: PropKind::LampPost placed by track.rs `lamp_zones` (pit straight +
                    slow corners), lit by night.rs (nearest masts become spot lights, faded by rank)
@@ -126,6 +129,7 @@ Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for s
 3 Snow, 4 Desert, 5 Coast, 6 Mountain Forest, 7 Snowy Taiga), `COZY_SCREEN=title|setup|online_setup|help|race|campaign|stage_intro|stage`, `COZY_MSAA=1`,
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
+`COZY_SPECTATE=1` (online results start watching the friends still racing),
 `COZY_CAMPAIGN=circuit` (campaign screen on the circuit season), `COZY_CAMPAIGN_STAGE=<event id>`,
 `COZY_UNLOCK_ALL=1`, `COZY_WEATHER_CLOCK=<s>` (start time-based weather that far in, e.g. a mid-race
 downpour), `COZY_WEATHER=...|downpour|thickfog|blackice`.

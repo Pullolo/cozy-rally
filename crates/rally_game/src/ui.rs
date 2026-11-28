@@ -636,6 +636,85 @@ pub fn selector_swatch(focus: &mut Focus, label: &str, value: &str, swatch: Opti
     d
 }
 
+/// Small padlock icon centred on (cx, cy); `size` is its height
+pub fn padlock(cx: f32, cy: f32, size: f32, color: Color) {
+    let bw = size * 0.72;
+    let bh = size * 0.56;
+    let by = cy + size * 0.5 - bh;
+    // shackle: a half ring over the body
+    let r1 = bw * 0.36;
+    let r0 = r1 - size * 0.11;
+    let sy = by + size * 0.02;
+    arc(cx, sy, r0, r1, std::f32::consts::PI, std::f32::consts::TAU, color);
+    draw_rectangle(cx - r1, sy - 0.5, r1 - r0, size * 0.08, color);
+    draw_rectangle(cx + r0, sy - 0.5, r1 - r0, size * 0.08, color);
+    rounded_rect(cx - bw * 0.5, by, bw, bh, size * 0.1, color);
+    circle(cx, by + bh * 0.45, size * 0.07, CREAM);
+}
+
+/// A selector whose value can't be changed right now (fixed by the race rules, the event, or
+/// there is only one choice): the same row without arrows, a padlock where the right arrow
+/// would be and an optional short reason. It keeps its focus slot, so menus navigate the same;
+/// left / right / Enter on it do nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn selector_locked(focus: &mut Focus, label: &str, value: &str, reason: &str, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let id = focus.next_id();
+    let s = scale();
+    let (hover, _) = pointer_pressed_in(Rect::new(x, y, w, h));
+    focus.hover(id, hover);
+    // muted: never as bright as a row you can change
+    let hl = row_background(focus, id, x, y, w, h, mix(color, CREAM, 0.45));
+    let fs = (h * 0.44).min(27.0 * s);
+    let aw = h * 0.72;
+    let lx = match focus.label_w {
+        Some(lw) => x + 16.0 * s + lw + 6.0 * s,
+        None => x + w * 0.42,
+    };
+    let room = lx - (x + 16.0 * s) - 8.0 * s;
+    let lw = text_size(label, fs).x;
+    let lfs = if lw > room { fs * (room / lw).max(0.4) } else { fs };
+    text(label, x + 16.0 * s, mid_baseline(y + h * 0.5, lfs), lfs, INK);
+    let lock_x = x + w - aw * 0.5 - 8.0 * s;
+    let vy = y + h * 0.5;
+    padlock(lock_x, vy, aw * 0.62, with_alpha(INK, 0.55 + 0.3 * hl));
+    // reason (small, left of the padlock) if there is room for it next to the value
+    let right_edge = lock_x - aw * 0.5 - 4.0 * s;
+    let rfs = fs * 0.66;
+    let rw = if reason.is_empty() { 0.0 } else { text_size(reason, rfs).x };
+    let vw = text_size(value, fs).x;
+    let span = right_edge - lx;
+    let show_reason = rw > 0.0 && vw + rw + 18.0 * s <= span;
+    let vend = if show_reason { right_edge - rw - 10.0 * s } else { right_edge };
+    if show_reason {
+        text_right(reason, right_edge, mid_baseline(vy, rfs), rfs, INK_SOFT);
+    }
+    // value centred where the other rows have it, unless the reason needs that space
+    let center = (lx + aw + x + w - aw - 8.0 * s) * 0.5;
+    let fs2 = if vw > vend - lx { fs * (vend - lx) / vw.max(1.0) } else { fs };
+    let vw2 = text_size(value, fs2).x;
+    let cx = center.min(vend - vw2 * 0.5).max(lx + vw2 * 0.5);
+    text_mid(value, cx, vy, fs2, with_alpha(INK, 0.85));
+}
+
+/// A button that can't be used right now (e.g. "Pick a race first"): flat and muted, no press
+/// animation, never activates. Keeps its focus slot.
+pub fn button_disabled(focus: &mut Focus, label: &str, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let id = focus.next_id();
+    let s = scale();
+    let (hover, _) = pointer_pressed_in(Rect::new(x, y, w, h));
+    focus.hover(id, hover);
+    let hl = focus.highlight(id, focus.index == id);
+    let rad = (h * 0.32).min(18.0 * s);
+    let face = mix(color, CREAM_DEEP, 0.6);
+    rounded_rect(x, y + 3.0 * s, w, h, rad, with_alpha(shade(face, 0.85), 0.8));
+    rounded_rect(x, y, w, h, rad, face);
+    if hl > 0.01 {
+        rounded_rect_outline(x - 3.0 * s, y - 3.0 * s, w + 6.0 * s, h + 6.0 * s, rad + 3.0 * s, 3.0 * s, Color::new(1.0, 1.0, 1.0, hl * 0.7));
+    }
+    let fs = (h * 0.42).min(28.0 * s);
+    text_mid(label, x + w * 0.5, y + h * 0.5, fs, with_alpha(INK, 0.5));
+}
+
 /// Horizontal slider for 0..1 values (keyboard steps of 5%, mouse/touch drag).
 /// Returns true when the value changed.
 pub fn slider(focus: &mut Focus, label: &str, value: &mut f32, x: f32, y: f32, w: f32, h: f32, color: Color) -> bool {
