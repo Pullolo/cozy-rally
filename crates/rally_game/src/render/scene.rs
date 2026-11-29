@@ -163,6 +163,7 @@ impl<'a> GroundPainter<'a> {
                 PropKind::Tree => (1.0, 3.2),
                 PropKind::Pine => (0.9, 2.6),
                 PropKind::TallTree => (1.0, 4.2),
+                PropKind::Oak => (1.0, 5.5),
                 PropKind::Spruce => (1.0, 3.0),
                 PropKind::SnowSpruce => (1.0, 3.0),
                 PropKind::SnowPine => (0.9, 2.8),

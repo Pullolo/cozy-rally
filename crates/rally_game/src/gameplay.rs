@@ -134,12 +134,15 @@ pub fn draw_world_overlays(sess: &RaceSession, gpu: &mut Gpu, view: &View, playe
         crate::line_assist::draw(sess, gpu, view, player);
     }
     draw_ghost(sess, gpu, view, player);
+    crate::special_mode::draw_world(sess, gpu, view, player);
 }
 
 /// Per-frame gameplay update after the world step (called from RaceSession::update):
 /// ghost recording / delta / saving, racing-line toggle (L / pad LB), rumble for players on pads.
 pub fn frame(sess: &mut RaceSession, dt: f32) {
     frame_inner(sess, dt);
+    // event races: wedding gates (their penalties count before a finish is recorded)
+    crate::special_mode::frame(sess);
     // after the ghost recorder, so a finished stage's recording is available
     crate::campaign_mode::frame(sess);
 }
@@ -224,6 +227,7 @@ pub fn draw_hud(sess: &RaceSession, player: usize, vp: &Viewport) {
     // [ui] Campaign stages: hud.rs draws the medal-target pill and split popups in one
     // column under the timer card, so the TT pill / campaign_mode HUD are skipped there.
     let campaign = sess.config.mode == GameMode::Campaign;
+    crate::special_mode::draw_hud(sess, player, vp);
     if !campaign {
         crate::campaign_mode::draw_hud(sess, player, vp);
     }

@@ -1,0 +1,590 @@
+//! Event races ("specials"; the UI calls them *Event races*): hand-made races on a fixed,
+//! hand-picked road with a goal, a look and set pieces (a church at the finish, Polish
+//! wedding gates across the road, ...), plus the *Event of the day*.
+//!
+//! A special is a campaign-style `StageDef` (so medals, ghosts, splits and the stage screens
+//! are shared with the campaign, `CampaignKind::Event`) whose `TrackParams::special` names it.
+//! `Track::generate` calls `dress_track` for such params, so the game, the setup map, headless
+//! reference runs and every online client build exactly the same track.
+//!
+//! Ids are STABLE (progress, medals and ghosts key on them). The event of the day is
+//! `daily-<day>`: the same road as its base event with the day's look and weather.
+use crate::biome::Biome;
+use crate::campaign::{class_cars, Chapter, EventKind, StageDef};
+use crate::surfacemap::SurfaceMode;
+use crate::track::{Discipline, LayoutKind, Prop, PropKind, Track, TrackParams, SHOULDER};
+use crate::vehicle::CarClass;
+use crate::weather::{ConditionsSpec, WeatherPreset};
+use glam::{Vec2, Vec3};
+
+/// Id prefix of the event of the day (`daily-<day>`)
+pub const DAILY_PREFIX: &str = "daily-";
+/// Day 0 of the event of the day: 2026-01-01 00:00 UTC. The day changes at midnight UTC
+/// (01:00 in Poland in winter, 08:00 in the Philippines) so friends in different time zones
+/// always share the same event.
+pub const DAY_EPOCH_UNIX: u64 = 1_767_225_600;
+/// Seconds a wedding gate stop is worth in the medal times (the reference AI drives through)
+pub const GATE_ALLOWANCE: f32 = 4.0;
+/// Time added for driving through a wedding gate without stopping
+pub const GATE_PENALTY: f32 = 3.0;
+/// Below this speed (m/s) inside a gate's zone the villagers lower the ribbon
+pub const GATE_STOP_SPEED: f32 = 2.5;
+/// The stop zone: from this far before the ribbon (m) ...
+pub const GATE_ZONE_BEFORE: f32 = 14.0;
+
+/// Time of day an event is driven in (night events set `TrackParams::night`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Day,
+    /// Golden hour: low warm sun, long shadows
+    Golden,
+}
+
+/// Decoration on the player's car (any car)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dressing {
+    None,
+    /// White ribbons and a bow on the bonnet, tin cans rattling behind, a JUST MARRIED plate
+    Wedding,
+}
+
+/// What waits past the finish line
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinishScene {
+    /// The normal stage finish
+    Plain,
+    /// A village church with wedding guests and bunting along the run-off
+    Church,
+}
+
+#[derive(Clone, Debug)]
+pub struct SpecialDef {
+    /// The race itself (id, name, blurb, params with `special` set, cars, kind)
+    pub stage: StageDef,
+    pub look: Look,
+    pub dressing: Dressing,
+    pub finish: FinishScene,
+    /// Wedding gates, as fractions of the stage (0 = start line, 1 = finish line)
+    pub gates: Vec<f32>,
+    /// Stretches lined with tall oaks on both sides (fractions of the stage, from..to)
+    pub avenues: Vec<(f32, f32)>,
+    /// Can be the event of the day
+    pub daily: bool,
+    /// The event of the day picks one of these (look, weather) for its day
+    pub variations: Vec<(Look, ConditionsSpec)>,
+    /// Base event id (the daily's own id is `daily-<day>`)
+    pub base_id: String,
+    /// Day number when this is the event of the day
+    pub day: Option<u32>,
+}
+
+impl SpecialDef {
+    pub fn id(&self) -> &str {
+        &self.stage.id
+    }
+    pub fn name(&self) -> &str {
+        &self.stage.name
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage(id: &str, name: &str, blurb: &str, seed: u64, biome: Biome, km: f32, difficulty: u8, surface: SurfaceMode, conditions: ConditionsSpec, kind: EventKind) -> StageDef {
+    StageDef {
+        id: id.into(),
+        name: name.into(),
+        blurb: blurb.into(),
+        params: TrackParams {
+            seed,
+            biome: Some(biome),
+            length_class: 2,
+            difficulty,
+            surface,
+            layout: LayoutKind::PointToPoint { length_m: km * 1000.0 },
+            conditions,
+            discipline: Discipline::Rally,
+            night: false,
+            special: Some(id.into()),
+        },
+        cars: class_cars(CarClass::Rally),
+        kind,
+        laps: 1,
+    }
+}
+
+/// All event races (stable ids, see module docs)
+pub fn specials() -> Vec<SpecialDef> {
+    use ConditionsSpec::Fixed;
+    use WeatherPreset::{Clear, Drizzle, Overcast};
+    vec![SpecialDef {
+        stage: stage(
+            "sp-church-run",
+            "Race to the Church",
+            "The wedding starts at three and you're driving the wedding car. Sunny country lanes under tall oaks, and the village will stop you at its wedding gates: stop, or the ribbon snaps (+3 s).",
+            2311,
+            Biome::Meadow,
+            4.0,
+            0,
+            SurfaceMode::Tarmac,
+            Fixed(Clear),
+            EventKind::TimeTrial,
+        ),
+        look: Look::Day,
+        dressing: Dressing::Wedding,
+        finish: FinishScene::Church,
+        gates: vec![0.36, 0.72],
+        avenues: vec![(0.04, 0.3), (0.45, 0.62), (0.8, 0.98)],
+        daily: true,
+        variations: vec![(Look::Day, Fixed(Clear)), (Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Overcast)), (Look::Golden, Fixed(Drizzle))],
+        base_id: "sp-church-run".into(),
+        day: None,
+    }]
+}
+
+/// Day number of a unix time (days since `DAY_EPOCH_UNIX`, UTC)
+pub fn day_index(unix_secs: u64) -> u32 {
+    (unix_secs.saturating_sub(DAY_EPOCH_UNIX) / 86_400) as u32
+}
+
+/// Today's day number (test hook: `COZY_DAY=<n>`)
+pub fn today() -> u32 {
+    if let Some(d) = std::env::var("COZY_DAY").ok().and_then(|v| v.parse().ok()) {
+        return d;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(DAY_EPOCH_UNIX);
+    day_index(now)
+}
+
+/// Seconds until the next event of the day
+pub fn secs_to_next_day(unix_secs: u64) -> u64 {
+    86_400 - (unix_secs.saturating_sub(DAY_EPOCH_UNIX) % 86_400)
+}
+
+fn mix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The event of the day `day`: a daily-capable event with that day's look and weather.
+/// Same road as the base event; its own id (`daily-<day>`), so medals are per day.
+pub fn daily(day: u32) -> SpecialDef {
+    let pool: Vec<SpecialDef> = specials().into_iter().filter(|s| s.daily).collect();
+    let h = mix64(day as u64 ^ 0xC0_5E_7A11);
+    let mut d = pool[(h % pool.len() as u64) as usize].clone();
+    if !d.variations.is_empty() {
+        let (look, cond) = d.variations[((h >> 20) % d.variations.len() as u64) as usize];
+        d.look = look;
+        d.stage.params.conditions = cond;
+    }
+    let id = format!("{DAILY_PREFIX}{day}");
+    d.stage.id = id.clone();
+    d.stage.params.special = Some(id);
+    d.day = Some(day);
+    d
+}
+
+/// An event by id: a base event or `daily-<day>`
+pub fn resolve(id: &str) -> Option<SpecialDef> {
+    if let Some(n) = id.strip_prefix(DAILY_PREFIX) {
+        return n.parse().ok().map(daily);
+    }
+    specials().into_iter().find(|s| s.stage.id == id)
+}
+
+pub fn is_special(id: &str) -> bool {
+    resolve(id).is_some()
+}
+
+/// The Event races "campaign": today's event, then every event
+pub fn chapters() -> Vec<Chapter> {
+    chapters_for(today())
+}
+
+pub fn chapters_for(day: u32) -> Vec<Chapter> {
+    let d = daily(day);
+    vec![
+        Chapter { name: "Event of the day".into(), biome: d.stage.params.biome.unwrap_or(Biome::Meadow), stages: vec![d.stage], unlock_golds: 0 },
+        Chapter { name: "Event races".into(), biome: Biome::Meadow, stages: specials().into_iter().map(|s| s.stage).collect(), unlock_golds: 0 },
+    ]
+}
+
+/// The event a track belongs to (None for normal tracks)
+pub fn of_params(p: &TrackParams) -> Option<SpecialDef> {
+    p.special.as_deref().and_then(resolve)
+}
+
+/// Seconds the medal times allow for the event's mandatory stops
+pub fn reference_allowance(p: &TrackParams) -> f32 {
+    of_params(p).map(|d| d.gates.len() as f32 * GATE_ALLOWANCE).unwrap_or(0.0)
+}
+
+// ------------------------------------------------------------------ set pieces
+
+fn flat_right(t: &Track, i: usize) -> Vec3 {
+    let r = t.samples[i].right;
+    Vec3::new(r.x, 0.0, r.z).normalize_or_zero()
+}
+
+fn flat_fwd(t: &Track, i: usize) -> Vec3 {
+    let f = t.samples[i].tangent;
+    Vec3::new(f.x, 0.0, f.z).normalize_or_zero()
+}
+
+/// Yaw that lays a prop's local +X along `d` (matches track.rs `yaw_along`)
+fn yaw_along(d: Vec3) -> f32 {
+    (-d.z).atan2(d.x)
+}
+
+/// Yaw that turns a prop's local -Z front toward `-d`, i.e. its back toward `d`
+/// (matches track.rs `yaw_facing`)
+fn yaw_facing(d: Vec3) -> f32 {
+    d.x.atan2(d.z)
+}
+
+fn ground(t: &Track, x: f32, z: f32) -> f32 {
+    t.terrain.height(x, z)
+}
+
+/// Sample index for a gate near `frac` of the stage: the straightest, flattest spot within
+/// ~120 m, away from jumps, splits and the start/finish areas
+fn gate_index(t: &Track, frac: f32) -> usize {
+    let n = t.samples.len();
+    let target = t.start_s + (t.finish_s - t.start_s) * frac;
+    let ti = (target / crate::track::SAMPLE_SPACING).round() as isize;
+    let lo_ok = t.start_index() + 60;
+    let hi_ok = t.finish_index().saturating_sub(60);
+    let mut best = (f32::MAX, ti.clamp(0, n as isize - 1) as usize);
+    for d in -60isize..=60 {
+        let i = ti + d;
+        if i < lo_ok as isize || i > hi_ok as isize {
+            continue;
+        }
+        let i = i as usize;
+        let near_jump = t.jumps.iter().any(|&j| (j as isize - i as isize).abs() < 50);
+        let near_split = t.splits.iter().any(|&s| (s - t.samples[i].s).abs() < 40.0);
+        if near_jump || near_split {
+            continue;
+        }
+        // straight before the gate too (you see it coming), gentle slope
+        let mut curv = 0.0f32;
+        for k in i.saturating_sub(25)..(i + 6).min(n) {
+            curv = curv.max(t.samples[k].curvature.abs());
+        }
+        let slope = (t.samples[(i + 3).min(n - 1)].pos.y - t.samples[i.saturating_sub(3)].pos.y).abs() / 12.0;
+        let cost = curv * 400.0 + slope * 10.0 + d.abs() as f32 * 0.01;
+        if cost < best.0 {
+            best = (cost, i);
+        }
+    }
+    best.1
+}
+
+/// Arc lengths of the wedding gates on a track (from its props, in stage order)
+pub fn gate_positions(t: &Track) -> Vec<(f32, Prop)> {
+    let mut v: Vec<(f32, Prop)> = t.props.iter().filter(|p| p.kind == PropKind::WeddingGate).map(|p| (t.query(p.pos, None).s, *p)).collect();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v
+}
+
+/// Level a round pad of terrain at `c` (radius `r`, blended over `blend` metres), never
+/// touching the road and its verge
+fn flatten_pad(t: &mut Track, c: Vec3, r: f32, blend: f32) {
+    let hf = &t.terrain;
+    let (cell, origin, nx, nz) = (hf.cell, hf.origin, hf.nx, hf.nz);
+    let ix0 = (((c.x - r - blend) - origin.x) / cell).floor().max(0.0) as usize;
+    let iz0 = (((c.z - r - blend) - origin.y) / cell).floor().max(0.0) as usize;
+    let ix1 = ((((c.x + r + blend) - origin.x) / cell).ceil() as usize).min(nx - 1);
+    let iz1 = ((((c.z + r + blend) - origin.y) / cell).ceil() as usize).min(nz - 1);
+    let mut edits = Vec::new();
+    for iz in iz0..=iz1 {
+        for ix in ix0..=ix1 {
+            let x = origin.x + ix as f32 * cell;
+            let z = origin.y + iz as f32 * cell;
+            let d = Vec2::new(x - c.x, z - c.z).length();
+            let w = 1.0 - ((d - r) / blend).clamp(0.0, 1.0);
+            if w <= 0.0 {
+                continue;
+            }
+            let q = t.query(Vec3::new(x, c.y, z), None);
+            let edge = t.samples[q.index].half_width + SHOULDER;
+            let keep_road = ((q.dist - edge - 1.0) / 5.0).clamp(0.0, 1.0);
+            let w = w * w * (3.0 - 2.0 * w) * keep_road;
+            if w > 0.0 {
+                edits.push((t.terrain.idx(ix, iz), w));
+            }
+        }
+    }
+    for (k, w) in edits {
+        let h = &mut t.terrain.heights[k];
+        *h += (c.y - *h) * w;
+    }
+}
+
+fn prop(kind: PropKind, pos: Vec3, rot_y: f32, scale: f32, radius: f32, variant: u8) -> Prop {
+    Prop { kind, pos, rot_y, scale, radius, variant }
+}
+
+/// Place an event's set pieces on its freshly generated track (called by `Track::generate`)
+pub(crate) fn dress_track(t: &mut Track, id: &str) {
+    let Some(def) = resolve(id) else { return };
+    if t.is_loop() {
+        return; // set pieces are designed for A-to-B stages
+    }
+    let mut added: Vec<Prop> = Vec::new();
+    // circles to clear of procedural props (trees, crowds, signs)
+    let mut clear: Vec<(Vec2, f32)> = Vec::new();
+    let mut rng = mix64(t.params.seed ^ 0x5EED_CAFE);
+    let mut rnd = move || {
+        rng = mix64(rng);
+        (rng >> 40) as f32 / (1u64 << 24) as f32
+    };
+
+    for &f in &def.gates {
+        let i = gate_index(t, f);
+        let s = t.samples[i];
+        let half = s.half_width + 1.6;
+        let left = -flat_right(t, i);
+        let p = Vec3::new(s.pos.x, s.pos.y, s.pos.z);
+        added.push(prop(PropKind::WeddingGate, p, yaw_along(left), half / 5.0, 0.0, (rnd() * 4.0) as u8));
+        for side in [-1.0f32, 1.0] {
+            let post = p + left * side * half;
+            clear.push((Vec2::new(post.x, post.z), 4.5));
+        }
+    }
+
+    // oak avenues: big old oaks every ~16 m on both sides, a little irregular
+    for &(a, b) in &def.avenues {
+        let (s0, s1) = (t.start_s + (t.finish_s - t.start_s) * a, t.start_s + (t.finish_s - t.start_s) * b);
+        let mut s = s0;
+        while s < s1 {
+            let i = ((s / crate::track::SAMPLE_SPACING).round() as usize).min(t.samples.len() - 1);
+            let smp = t.samples[i];
+            // tight corners stay open (the oaks would hide the apex)
+            if smp.curvature.abs() < 1.0 / 70.0 {
+                for side in [-1.0f32, 1.0] {
+                    let lat = smp.half_width + SHOULDER + 4.0 + rnd() * 2.0;
+                    let q = smp.pos + flat_right(t, i) * side * lat + flat_fwd(t, i) * (rnd() - 0.5) * 3.0;
+                    let q = Vec3::new(q.x, ground(t, q.x, q.z), q.z);
+                    if t.water_level.is_some_and(|w| q.y < w + 0.3) || (q.y - smp.pos.y).abs() > 3.5 {
+                        continue;
+                    }
+                    let near_road = t.query(q, Some(i));
+                    if near_road.dist < t.samples[near_road.index].half_width + SHOULDER + 3.0 {
+                        continue; // another stretch of road passes close by
+                    }
+                    clear.push((Vec2::new(q.x, q.z), 3.0));
+                    added.push(prop(PropKind::Oak, q, rnd() * 6.28, 0.85 + rnd() * 0.35, 0.9, (rnd() * 4.0) as u8));
+                }
+            }
+            s += 15.0 + rnd() * 3.0;
+        }
+    }
+
+    if def.finish == FinishScene::Church {
+        let fi = t.finish_index();
+        let n = t.samples.len();
+        let ci = (fi + 42).min(n - 14);
+        let s = t.samples[ci];
+        let edge = s.half_width + SHOULDER;
+        let side = -1.0f32; // left: the stop-control hut stands on the right
+        let r = flat_right(t, ci) * side;
+        let lat = edge + 16.0;
+        let mut c = s.pos + r * lat;
+        c.y = ground(t, c.x, c.z).max(s.pos.y - 1.0).min(s.pos.y + 2.5);
+        flatten_pad(t, c, 11.0, 9.0);
+        clear.push((Vec2::new(c.x, c.z), 12.0));
+        added.push(prop(PropKind::Church, c, yaw_facing(r), 1.0, 7.0, 0));
+        // a path of blossom trees from the road to the church door
+        for (k, along) in [(-1.0f32, 0.0f32), (1.0, 0.0)].iter().enumerate() {
+            let fw = flat_fwd(t, ci);
+            let q = s.pos + r * (edge + 6.0) + fw * (along.0 * 6.5 + along.1);
+            let q = Vec3::new(q.x, ground(t, q.x, q.z), q.z);
+            clear.push((Vec2::new(q.x, q.z), 2.0));
+            added.push(prop(PropKind::Blossom, q, rnd() * 6.28, 0.9 + rnd() * 0.2, 0.5, k as u8));
+        }
+        // wedding guests on both sides of the run-off, facing the road
+        let mut i = fi + 6;
+        while i + 3 < ci + 6 && i < n - 2 {
+            for sd in [-1.0f32, 1.0] {
+                let si = t.samples[i];
+                let rr = flat_right(t, i) * sd;
+                let e = si.half_width + SHOULDER;
+                let count = 2 + (rnd() * 2.0) as usize;
+                for k in 0..count {
+                    let along = (k as f32 - count as f32 * 0.5) * 1.3 + rnd() * 0.5;
+                    let q = si.pos + rr * (e + 2.5 + rnd() * 1.8) + flat_fwd(t, i) * along;
+                    let q = Vec3::new(q.x, ground(t, q.x, q.z), q.z);
+                    // keep the church pad and the path free
+                    if Vec2::new(q.x - c.x, q.z - c.z).length() < 13.0 {
+                        continue;
+                    }
+                    let rot = yaw_facing(rr) + (rnd() - 0.5) * 0.6;
+                    added.push(prop(PropKind::Spectator, q, rot, 0.92 + rnd() * 0.16, 0.3, (rnd() * 6.0) as u8));
+                }
+            }
+            i += 4;
+        }
+        // bunting along the run-off on both sides
+        for sd in [-1.0f32, 1.0] {
+            let mut k = fi + 4;
+            while k + 5 < (ci + 14).min(n - 1) {
+                let (a, b) = (t.samples[k], t.samples[k + 5]);
+                let lat = sd * (a.half_width + SHOULDER + 6.5);
+                let pa = a.pos + flat_right(t, k) * lat;
+                let pb = b.pos + flat_right(t, k + 5) * lat;
+                let pa = Vec3::new(pa.x, ground(t, pa.x, pa.z), pa.z);
+                let pb = Vec3::new(pb.x, ground(t, pb.x, pb.z), pb.z);
+                let d = (pb - pa) * Vec3::new(1.0, 0.0, 1.0);
+                let far_from_church = Vec2::new(pa.x - c.x, pa.z - c.z).length() > 12.0 && Vec2::new(pb.x - c.x, pb.z - c.z).length() > 12.0;
+                if far_from_church && (pa.y - pb.y).abs() < 1.5 && d.length() > 1.0 {
+                    added.push(prop(PropKind::Bunting, pa, yaw_along(d.normalize()), d.length() / 10.0, 0.0, (rnd() * 6.0) as u8));
+                }
+                k += 5;
+            }
+        }
+    }
+
+    t.props.retain(|p| {
+        let q = Vec2::new(p.pos.x, p.pos.z);
+        !clear.iter().any(|(c, r)| c.distance(q) < *r + p.radius.max(0.4))
+    });
+    // props standing on a levelled pad follow the new ground
+    t.props.extend(added);
+    t.rebuild_prop_grid();
+}
+
+// ------------------------------------------------------------------ wedding gates at run time
+
+/// What happened at a wedding gate
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateEvent {
+    /// You stopped: the ribbon drops, the villagers cheer
+    Opened(usize),
+    /// You drove through: the ribbon snaps (+`GATE_PENALTY` s)
+    Rude(usize),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GateState {
+    #[default]
+    Closed,
+    Open,
+    Snapped,
+}
+
+/// Per-car wedding gate progress (pure: drive it with the car's arc length and speed)
+#[derive(Clone, Debug, Default)]
+pub struct GateRun {
+    /// Gate arc lengths, in stage order
+    pub gates: Vec<f32>,
+    pub state: Vec<GateState>,
+    /// Seconds added to the finish time
+    pub penalty: f32,
+}
+
+impl GateRun {
+    pub fn new(t: &Track) -> GateRun {
+        let gates: Vec<f32> = gate_positions(t).into_iter().map(|(s, _)| s).collect();
+        GateRun { state: vec![GateState::Closed; gates.len()], gates, penalty: 0.0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.state.iter_mut().for_each(|s| *s = GateState::Closed);
+        self.penalty = 0.0;
+    }
+
+    /// Next closed gate ahead of `s` and its distance (HUD hint)
+    pub fn next_closed(&self, s: f32) -> Option<(usize, f32)> {
+        self.gates.iter().enumerate().find(|(k, g)| self.state[*k] == GateState::Closed && **g + 1.0 >= s).map(|(k, g)| (k, *g - s))
+    }
+
+    /// Advance with the car at arc length `s` driving at `speed` m/s
+    pub fn update(&mut self, s: f32, speed: f32) -> Option<GateEvent> {
+        for (k, &g) in self.gates.iter().enumerate() {
+            if self.state[k] != GateState::Closed {
+                continue;
+            }
+            if s > g - GATE_ZONE_BEFORE && s < g + 0.5 && speed < GATE_STOP_SPEED {
+                self.state[k] = GateState::Open;
+                return Some(GateEvent::Opened(k));
+            }
+            if s > g + 0.5 && s < g + 30.0 {
+                self.state[k] = GateState::Snapped;
+                self.penalty += GATE_PENALTY;
+                return Some(GateEvent::Rude(k));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_and_daily_ids() {
+        assert_eq!(day_index(DAY_EPOCH_UNIX), 0);
+        assert_eq!(day_index(DAY_EPOCH_UNIX + 86_399), 0);
+        assert_eq!(day_index(DAY_EPOCH_UNIX + 86_400), 1);
+        assert_eq!(secs_to_next_day(DAY_EPOCH_UNIX + 86_000), 400);
+        let d = daily(333);
+        assert_eq!(d.id(), "daily-333");
+        assert_eq!(d.stage.params.special.as_deref(), Some("daily-333"));
+        assert_eq!(resolve("daily-333").unwrap().stage.params, d.stage.params);
+        // same day, same event; the road is the base event's
+        let base = resolve(&d.base_id).unwrap();
+        assert_eq!(base.stage.params.seed, d.stage.params.seed);
+        assert!(resolve("daily-x").is_none());
+        assert!(resolve("nope").is_none());
+    }
+
+    #[test]
+    fn ids_unique_and_self_named() {
+        let all = specials();
+        for (i, a) in all.iter().enumerate() {
+            assert_eq!(a.stage.params.special.as_deref(), Some(a.id()));
+            assert!(!a.id().starts_with(DAILY_PREFIX));
+            assert!(all.iter().skip(i + 1).all(|b| b.id() != a.id()));
+        }
+    }
+
+    #[test]
+    fn gate_run_stop_or_snap() {
+        let mut g = GateRun { gates: vec![100.0, 300.0], state: vec![GateState::Closed; 2], penalty: 0.0 };
+        assert_eq!(g.update(50.0, 1.0), None); // stopped, but not at a gate
+        assert_eq!(g.update(90.0, 20.0), None);
+        assert_eq!(g.update(95.0, 1.5), Some(GateEvent::Opened(0)));
+        assert_eq!(g.update(101.0, 20.0), None); // already open
+        assert_eq!(g.update(301.0, 25.0), Some(GateEvent::Rude(1)));
+        assert_eq!(g.penalty, GATE_PENALTY);
+        assert_eq!(g.update(320.0, 0.0), None);
+        g.reset();
+        assert_eq!(g.state, vec![GateState::Closed; 2]);
+    }
+
+    #[test]
+    fn church_run_has_its_set_pieces() {
+        let d = resolve("sp-church-run").unwrap();
+        let t = Track::generate(&d.stage.params);
+        let gates = gate_positions(&t);
+        assert_eq!(gates.len(), d.gates.len());
+        for (s, p) in &gates {
+            assert!(*s > t.start_s + 100.0 && *s < t.finish_s - 100.0, "gate at {s}");
+            assert!(t.query(p.pos, None).dist < 0.5, "gate not on the road");
+        }
+        let church: Vec<&Prop> = t.props.iter().filter(|p| p.kind == PropKind::Church).collect();
+        assert_eq!(church.len(), 1);
+        let q = t.query(church[0].pos, None);
+        assert!(q.s > t.finish_s, "church after the finish");
+        assert!(q.dist > t.samples[q.index].half_width + SHOULDER + 8.0, "church off the road: {}", q.dist);
+        // nothing else stands inside the church
+        assert!(t.props.iter().filter(|p| p.kind != PropKind::Church).all(|p| p.pos.distance(church[0].pos) > 7.0));
+        // a plain track has none of it
+        let mut plain = d.stage.params.clone();
+        plain.special = None;
+        let t2 = Track::generate(&plain);
+        assert!(!t2.props.iter().any(|p| matches!(p.kind, PropKind::Church | PropKind::WeddingGate)));
+    }
+}

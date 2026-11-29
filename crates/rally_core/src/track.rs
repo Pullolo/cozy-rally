@@ -44,6 +44,10 @@ pub struct TrackParams {
     /// Night race: moonlight + headlights (visual; the same road and conditions as by day)
     #[serde(default)]
     pub night: bool,
+    /// Event race ("special", see `special.rs`) this track belongs to: its set pieces (church,
+    /// wedding gates) are placed by `Track::generate`, so every client builds the same track
+    #[serde(default)]
+    pub special: Option<String>,
 }
 
 /// Track discipline (shared interface).
@@ -131,7 +135,7 @@ impl TrackParams {
 
 impl Default for TrackParams {
     fn default() -> Self {
-        TrackParams { seed: 1, biome: None, length_class: 1, difficulty: default_difficulty(), surface: SurfaceMode::BiomeDefault, layout: LayoutKind::Loop, conditions: crate::weather::ConditionsSpec::BiomeDefault, discipline: Discipline::Rally, night: false }
+        TrackParams { seed: 1, biome: None, length_class: 1, difficulty: default_difficulty(), surface: SurfaceMode::BiomeDefault, layout: LayoutKind::Loop, conditions: crate::weather::ConditionsSpec::BiomeDefault, discipline: Discipline::Rally, night: false, special: None }
     }
 }
 
@@ -262,6 +266,16 @@ pub enum PropKind {
     Reindeer,
     /// Spectators' campfire with a lean-to and benches (variant: crowd size)
     Campfire,
+    // --- event races (special.rs set pieces)
+    /// Village church with a bell tower; the door (-Z) faces the road. Variant 0: white walls
+    /// with brick trim and a green onion spire (Polish countryside)
+    Church,
+    /// Polish wedding gate (brama weselna): villagers hold a ribbon across the road. Posts at
+    /// local x = +-5 m * scale (like Gantry); the ribbon itself is drawn by the game (it drops
+    /// when you stop for it)
+    WeddingGate,
+    /// Big old oak (~14 m at scale 1): thick trunk, broad crown; lines event-race avenues
+    Oak,
 }
 
 /// Lamp head position on a `PropKind::LampPost` in prop-local metres (before scale)
@@ -524,7 +538,10 @@ impl Track {
                 LayoutKind::Loop => Self::try_generate(params, attempt),
                 LayoutKind::PointToPoint { length_m } => Self::try_generate_stage(params, attempt, length_m),
             };
-            if let Some(t) = t {
+            if let Some(mut t) = t {
+                if let Some(id) = params.special.clone() {
+                    crate::special::dress_track(&mut t, &id);
+                }
                 return t;
             }
             attempt += 1;
@@ -747,6 +764,12 @@ impl Track {
         (track.conditions, track.weather_events) = build_conditions(params, biome, &heights, 0.0, length, true);
         track.place_props(&mut rng, noise_seed);
         Some(track)
+    }
+
+    /// Rebuild the prop lookup after `props` changed (event set pieces)
+    pub(crate) fn rebuild_prop_grid(&mut self) {
+        let pts: Vec<Vec2> = self.props.iter().map(|p| Vec2::new(p.pos.x, p.pos.z)).collect();
+        self.prop_grid = if pts.is_empty() { SpatialGrid::new(&[Vec2::ZERO], 32.0, 1.0) } else { SpatialGrid::new(&pts, 12.0, 10.0) };
     }
 
     fn place_props(&mut self, rng: &mut Rng, noise_seed: u32) {

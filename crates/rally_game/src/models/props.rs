@@ -1982,7 +1982,279 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         TrackBridge => track_bridge(m, p),
         MarkerPost => marker_post(m, &f),
         LampPost => lamp_post(m, &f),
+        Church => church(m, &f, p),
+        WeddingGate => wedding_gate(m, p),
+        Oak => oak(m, &f, p, style),
     }
+}
+
+// ------------------------------------------------------------------ event races (special.rs)
+
+/// Face with its normal turned toward `out` (winding fixed up automatically)
+fn face(m: &mut MeshBuilder, pts: &[Vec3], out: Vec3, color: [u8; 4]) {
+    let n = (pts[1] - pts[0]).cross(pts[2] - pts[0]);
+    if n.dot(out) >= 0.0 {
+        m.poly(pts, color);
+    } else {
+        let rev: Vec<Vec3> = pts.iter().rev().copied().collect();
+        m.poly(&rev, color);
+    }
+}
+
+/// A frame inside another one: offset `local`, extra yaw
+fn sub_frame(f: &Frame, local: Vec3, yaw: f32) -> Frame {
+    let base = f.base * Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), local);
+    Frame { base, pos: base.transform_point3(Vec3::ZERO), s: f.s, seed: f.seed + local.x * 3.1 + local.z * 1.7 }
+}
+
+/// Big old oak: thick gnarly trunk, a few heavy limbs and a broad, lumpy crown
+fn oak(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let trunk = rgb(shade(style.trunk, 0.9));
+    let v = p.variant as usize;
+    m.frustum(f.at(0.0, 2.6, 0.0), 0.62, 0.4, 2.6, 7, trunk, trunk);
+    m.frustum(f.at(0.0, 0.25, 0.0), 0.85, 0.62, 0.25, 7, trunk, trunk);
+    let limbs = [(0.0f32, 1.0f32), (2.2, 0.8), (4.1, 0.9)];
+    for (k, (a, l)) in limbs.iter().enumerate() {
+        let a = a + f.r(k as f32) * 0.8 + v as f32;
+        let tip = Vec3::new(a.cos() * 2.6 * l, 7.3 + k as f32 * 0.4, a.sin() * 2.6 * l);
+        m.beam(f.p(0.0, 4.6 + k as f32 * 0.5, 0.0), f.p_v(tip), 0.34, trunk);
+    }
+    let c0 = leaf_c(style, 0, f);
+    let c1 = leaf_c(style, 1, f);
+    let mk = m.mark();
+    let blobs = [(0.0f32, 9.6f32, 0.0f32, 3.6f32, 2.6f32), (2.4, 8.6, 0.8, 2.6, 2.1), (-2.2, 8.8, -0.9, 2.7, 2.2), (0.6, 8.4, -2.3, 2.4, 2.0), (-0.8, 8.5, 2.3, 2.5, 2.0), (0.9, 11.4, 0.5, 2.3, 1.8)];
+    for (k, (x, y, z, r, h)) in blobs.iter().enumerate() {
+        let c = if (k + v) % 2 == 0 { c0 } else { shade(c1, 1.04) };
+        m.blob(f.at(*x, *y, *z), Vec3::new(*r, *h, *r), 3, 8, rgb(c));
+    }
+    sway_up(m, mk, f.pos.y, 6.5 * f.s, 6.0 * f.s, 0.35);
+}
+
+/// Village church: white walls with brick trim, red roof, a front tower with a green
+/// onion spire, flowers and ribbons around the door (-Z, toward the road)
+fn church(m: &mut MeshBuilder, f: &Frame, _p: &Prop) {
+    let wall = [0.97, 0.95, 0.9];
+    let brick = [0.72, 0.38, 0.3];
+    let roof = [0.78, 0.36, 0.28];
+    let copper = [0.38, 0.66, 0.56];
+    let gold = [0.98, 0.8, 0.3];
+    let glass = [0.48, 0.62, 0.82];
+    plinth(m, f, 4.2, 7.4);
+    // nave (z -3.5 .. 6.5)
+    let (hx, z0, z1, h) = (3.6f32, -3.5f32, 6.5f32, 6.0f32);
+    let zc = (z0 + z1) * 0.5;
+    let hz = (z1 - z0) * 0.5;
+    m.cube(f.at(0.0, h * 0.5, zc), Vec3::new(hx, h * 0.5, hz), rgb(wall));
+    m.cube(f.at(0.0, 0.25, zc), Vec3::new(hx + 0.06, 0.25, hz + 0.06), rgb(brick));
+    for (sx, z) in [(-1.0f32, z0), (1.0, z0), (-1.0, z1), (1.0, z1)] {
+        m.cube(f.at(sx * hx, h * 0.5, z), Vec3::new(0.2, h * 0.5 + 0.02, 0.2), rgb(brick));
+    }
+    m.cube(f.at(0.0, h - 0.15, zc), Vec3::new(hx + 0.08, 0.15, hz + 0.08), rgb(brick));
+    // roof, ridge along Z
+    let (ey, ry, ex) = (h - 0.1, h + 3.3, hx + 0.45);
+    let (rz0, rz1) = (z0 - 0.3, z1 + 0.35);
+    for sx in [-1.0f32, 1.0] {
+        let q = [f.p(sx * ex, ey, rz0), f.p(sx * ex, ey, rz1), f.p(0.0, ry, rz1), f.p(0.0, ry, rz0)];
+        let out = f.p_v(Vec3::new(sx, 1.0, 0.0)) - f.p_v(Vec3::ZERO);
+        face(m, &q, out, rgb(roof));
+        let lift = Vec3::Y * -0.12;
+        let q2 = [q[0] + lift, q[1] + lift, q[2] + lift, q[3] + lift];
+        face(m, &q2, -out, rgb(shade(roof, 0.7)));
+    }
+    m.beam(f.p(0.0, ry + 0.06, rz0), f.p(0.0, ry + 0.06, rz1), 0.18, rgb(shade(roof, 0.75)));
+    for (z, n) in [(z1, 1.0f32), (z0, -1.0)] {
+        let g = [f.p(-hx, h, z), f.p(hx, h, z), f.p(0.0, ry - 0.1, z)];
+        let out = f.p_v(Vec3::new(0.0, 0.0, n)) - f.p_v(Vec3::ZERO);
+        face(m, &g, out, rgb(wall));
+    }
+    // apse behind the altar
+    m.frustum(f.at(0.0, h * 0.42, z1 + 0.2), 2.6, 2.6, h * 0.42, 8, rgb(wall), rgb(wall));
+    m.frustum(f.at(0.0, h * 0.84 + 1.0, z1 + 0.2), 3.0, 0.15, 1.1, 8, rgb(roof), rgb(roof));
+    // tall arched windows along the nave
+    for sx in [-1.0f32, 1.0] {
+        for z in [-1.4f32, 1.6, 4.4] {
+            window(m, f, Vec3::new(sx * hx, 3.3, z), Vec3::new(sx, 0.0, 0.0), 0.9, 2.1, WHITE, glass, None);
+            m.blob(f.at(sx * (hx + 0.05), 4.45, z), Vec3::new(0.08, 0.5, 0.5), 1, 6, rgb(brick));
+        }
+    }
+    // front tower (z -7.1 .. -3.5)
+    let (tz, th, tw) = (-5.3f32, 12.0f32, 1.9f32);
+    m.cube(f.at(0.0, th * 0.5, tz), Vec3::new(tw, th * 0.5, tw), rgb(wall));
+    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        m.cube(f.at(sx * tw, th * 0.5, tz + sz * tw), Vec3::new(0.18, th * 0.5 + 0.02, 0.18), rgb(brick));
+    }
+    for y in [6.4f32, th - 0.2] {
+        m.cube(f.at(0.0, y, tz), Vec3::new(tw + 0.1, 0.18, tw + 0.1), rgb(brick));
+    }
+    // belfry openings with a bell inside
+    for (n, c) in [(Vec3::NEG_Z, Vec3::new(0.0, 9.6, tz - tw)), (Vec3::Z, Vec3::new(0.0, 9.6, tz + tw)), (Vec3::X, Vec3::new(tw, 9.6, tz)), (Vec3::NEG_X, Vec3::new(-tw, 9.6, tz))] {
+        let right = Vec3::Y.cross(n).normalize();
+        let o = c + n * 0.03;
+        let pts = [o - right * 0.55 - Vec3::Y * 0.9, o + right * 0.55 - Vec3::Y * 0.9, o + right * 0.55 + Vec3::Y * 0.7, o - right * 0.55 + Vec3::Y * 0.7];
+        let out = f.p_v(n) - f.p_v(Vec3::ZERO);
+        face(m, &pts.map(|q| f.p_v(q)), out, rgb([0.24, 0.2, 0.22]));
+        m.blob(f.at(o.x + n.x * 0.02, o.y + 0.7, o.z + n.z * 0.02), Vec3::new(0.55, 0.35, 0.55), 1, 8, rgb([0.24, 0.2, 0.22]));
+    }
+    m.frustum(f.at(0.0, 9.3, tz), 0.25, 0.55, 0.45, 8, rgb(gold), rgb(gold));
+    // clock face above the door
+    m.cylinder(f.at(0.0, 7.6, tz - tw - 0.02) * Mat4::from_rotation_x(FRAC_PI_2), 0.7, 0.04, 12, rgb(WHITE), rgb(WHITE));
+    m.beam(f.p(0.0, 7.6, tz - tw - 0.09), f.p(0.0, 8.05, tz - tw - 0.09), 0.06, rgb(DARK));
+    m.beam(f.p(0.0, 7.6, tz - tw - 0.09), f.p(0.3, 7.6, tz - tw - 0.09), 0.06, rgb(DARK));
+    // onion spire
+    m.frustum(f.at(0.0, th + 0.25, tz), tw + 0.35, tw - 0.2, 0.25, 8, rgb(copper), rgb(copper));
+    m.cylinder(f.at(0.0, th + 1.0, tz), 1.2, 0.5, 8, rgb(wall), rgb(wall));
+    m.blob(f.at(0.0, th + 2.6, tz), Vec3::new(1.55, 1.45, 1.55), 4, 10, rgb(copper));
+    m.frustum(f.at(0.0, th + 4.2, tz), 0.6, 0.05, 0.6, 8, rgb(copper), rgb(copper));
+    m.cylinder(f.at(0.0, th + 4.7, tz), 0.32, 0.3, 8, rgb(wall), rgb(wall));
+    m.blob(f.at(0.0, th + 5.3, tz), Vec3::new(0.5, 0.48, 0.5), 3, 8, rgb(copper));
+    m.beam(f.p(0.0, th + 5.6, tz), f.p(0.0, th + 7.2, tz), 0.09, rgb(gold));
+    m.beam(f.p(-0.45, th + 6.7, tz), f.p(0.45, th + 6.7, tz), 0.09, rgb(gold));
+    // door with an arch, flower garland and white ribbons for the wedding
+    let dz = tz - tw - 0.05;
+    m.cube(f.at(0.0, 1.35, dz + 0.02), Vec3::new(0.95, 1.35, 0.06), rgb([0.5, 0.32, 0.22]));
+    m.beam(f.p(0.0, 0.05, dz - 0.05), f.p(0.0, 2.65, dz - 0.05), 0.06, rgb([0.36, 0.22, 0.16]));
+    let mut arch = vec![f.p(-0.95, 2.7, dz)];
+    for k in 0..=8 {
+        let a = PI - k as f32 / 8.0 * PI;
+        arch.push(f.p(a.cos() * 0.95, 2.7 + a.sin() * 0.75, dz));
+    }
+    let out = f.p_v(Vec3::NEG_Z) - f.p_v(Vec3::ZERO);
+    face(m, &arch, out, rgb([0.5, 0.32, 0.22]));
+    for k in 0..15 {
+        let a = PI - k as f32 / 14.0 * PI;
+        let (r, cy) = (1.35, 2.75);
+        let col = if k % 3 == 1 { [0.98, 0.98, 0.96] } else { PASTELS[k % 6] };
+        m.blob(f.at(a.cos() * r, cy + a.sin() * r * 0.85, dz - 0.18), Vec3::splat(0.2), 2, 6, rgb(if k % 2 == 0 { [0.4, 0.66, 0.36] } else { col }));
+    }
+    for sx in [-1.0f32, 1.0] {
+        // ribbon bows on both sides of the door, tails hanging down
+        let c = Vec3::new(sx * 1.45, 1.8, dz - 0.15);
+        m.blob(f.at(c.x - 0.18, c.y, c.z), Vec3::new(0.2, 0.12, 0.05), 2, 6, rgb(WHITE));
+        m.blob(f.at(c.x + 0.18, c.y, c.z), Vec3::new(0.2, 0.12, 0.05), 2, 6, rgb(WHITE));
+        m.beam(f.p(c.x - 0.05, c.y, c.z), f.p(c.x - 0.2, c.y - 0.9, c.z), 0.06, rgb(WHITE));
+        m.beam(f.p(c.x + 0.05, c.y, c.z), f.p(c.x + 0.2, c.y - 0.85, c.z), 0.06, rgb(WHITE));
+        // potted flowers
+        m.frustum(f.at(sx * 1.6, 0.3, dz - 0.6), 0.25, 0.32, 0.3, 8, rgb([0.78, 0.45, 0.32]), rgb([0.4, 0.3, 0.22]));
+        m.blob(f.at(sx * 1.6, 0.85, dz - 0.6), Vec3::splat(0.4), 2, 7, rgb([0.42, 0.68, 0.38]));
+        for k in 0..4 {
+            let a = k as f32 * 1.6 + sx;
+            m.blob(f.at(sx * 1.6 + a.cos() * 0.25, 1.0 + (k % 2) as f32 * 0.12, dz - 0.6 + a.sin() * 0.25), Vec3::splat(0.1), 1, 5, rgb(PASTELS[(k + 2) % 6]));
+        }
+    }
+    // steps
+    m.cube(f.at(0.0, 0.08, dz - 0.9), Vec3::new(1.6, 0.12, 0.6), rgb(STONE));
+    m.cube(f.at(0.0, 0.22, dz - 0.5), Vec3::new(1.4, 0.12, 0.4), rgb(shade(STONE, 1.05)));
+}
+
+/// Villager in Polish folk costume holding the wedding ribbon (variant: man / woman, colours)
+fn villager(m: &mut MeshBuilder, f: &Frame, v: usize) {
+    let skins = [[0.98, 0.82, 0.68], [0.95, 0.75, 0.6], [0.88, 0.68, 0.52]];
+    let skin = rgb(skins[v % 3]);
+    let woman = v % 2 == 0;
+    if woman {
+        // striped skirt (Łowicz-style bright stripes)
+        let stripes = [[0.95, 0.35, 0.3], [0.98, 0.62, 0.2], [0.35, 0.68, 0.4], [0.3, 0.45, 0.85], [0.98, 0.82, 0.3]];
+        for k in 0..4 {
+            let y0 = k as f32 * 0.2;
+            let (r0, r1) = (0.42 - k as f32 * 0.04, 0.38 - k as f32 * 0.04);
+            m.frustum(f.at(0.0, y0 + 0.1, 0.0), r0, r1, 0.1, 9, rgb(stripes[(k + v) % 5]), rgb(stripes[(k + v) % 5]));
+        }
+        m.blob(f.at(0.0, 1.02, 0.0), Vec3::new(0.27, 0.3, 0.21), 2, 7, rgb(WHITE));
+        m.cube(f.at(0.0, 0.98, -0.12), Vec3::new(0.2, 0.18, 0.08), rgb([0.15, 0.13, 0.16]));
+    } else {
+        m.frustum(f.at(0.0, 0.4, 0.0), 0.2, 0.17, 0.4, 6, rgb([0.95, 0.95, 0.92]), rgb([0.95, 0.95, 0.92]));
+        m.blob(f.at(0.0, 1.02, 0.0), Vec3::new(0.3, 0.34, 0.22), 2, 7, rgb(WHITE));
+        m.cube(f.at(0.0, 1.0, -0.13), Vec3::new(0.24, 0.24, 0.08), rgb([0.85, 0.25, 0.25]));
+    }
+    m.blob(f.at(0.0, 1.52, 0.0), Vec3::splat(0.21), 3, 7, skin);
+    m.blob(f.at(0.0, 1.6, 0.05), Vec3::new(0.22, 0.14, 0.21), 2, 7, rgb([[0.85, 0.65, 0.3], [0.35, 0.24, 0.16], [0.6, 0.38, 0.2]][v % 3]));
+    m.blob(f.at(-0.07, 1.54, -0.19), Vec3::splat(0.026), 1, 4, rgb(DARK));
+    m.blob(f.at(0.07, 1.54, -0.19), Vec3::splat(0.026), 1, 4, rgb(DARK));
+    if woman {
+        // wianek: a crown of flowers with ribbons down the back
+        for k in 0..8 {
+            let a = k as f32 / 8.0 * TAU;
+            m.blob(f.at(a.cos() * 0.2, 1.68, a.sin() * 0.2), Vec3::splat(0.065), 1, 5, rgb(PASTELS[(k + v) % 6]));
+        }
+        for k in 0..3 {
+            let x = (k as f32 - 1.0) * 0.08;
+            m.beam(f.p(x, 1.62, 0.2), f.p(x * 1.5, 1.0, 0.27), 0.04, rgb(PASTELS[(k + v + 2) % 6]));
+        }
+    } else {
+        // black hat with a feather
+        m.cylinder(f.at(0.0, 1.73, 0.0), 0.3, 0.02, 10, rgb([0.15, 0.13, 0.16]), rgb([0.15, 0.13, 0.16]));
+        m.cylinder(f.at(0.0, 1.82, 0.0), 0.17, 0.09, 8, rgb([0.15, 0.13, 0.16]), rgb([0.15, 0.13, 0.16]));
+        m.beam(f.p(0.12, 1.85, 0.05), f.p(0.25, 2.15, 0.15), 0.035, rgb([0.95, 0.3, 0.3]));
+    }
+    // both hands forward, holding the ribbon at ~1.1 m
+    let sleeve = if woman { WHITE } else { [0.96, 0.96, 0.94] };
+    for sx in [-1.0f32, 1.0] {
+        let a = f.p(sx * 0.24, 1.22, 0.0);
+        let t = f.p(sx * 0.12, 1.1, -0.42);
+        m.beam(a, t, 0.1, rgb(sleeve));
+        m.blob(Mat4::from_translation(t), Vec3::splat(0.07), 1, 4, skin);
+    }
+}
+
+/// Wedding gate (brama weselna): decorated posts at local x = +-5 m * scale, villagers
+/// beside them and a table with sweets. The ribbon between the posts is drawn by the game.
+fn wedding_gate(m: &mut MeshBuilder, p: &Prop) {
+    let hspan = 5.0 * p.scale;
+    let f = Frame { base: Mat4::from_rotation_translation(Quat::from_rotation_y(p.rot_y), p.pos), pos: p.pos, s: 1.0, seed: p.pos.x * 0.37 + p.pos.z * 0.11 };
+    let v = p.variant as usize;
+    let birch = [0.95, 0.93, 0.88];
+    for (side, sx) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let x = sx * hspan;
+        m.cube(f.at(x, 0.05, 0.0), Vec3::new(0.3, 0.1, 0.3), rgb(STONE));
+        m.beam(f.p(x, 0.0, 0.0), f.p(x, 2.7, 0.0), 0.16, rgb(birch));
+        for k in 0..6 {
+            m.cube(f.at(x, 0.3 + k as f32 * 0.42, 0.0), Vec3::new(0.09, 0.03, 0.06), rgb(DARK));
+        }
+        // garland of leaves and flowers spiralling up the post
+        let mk = m.mark();
+        for k in 0..12 {
+            let y = 0.25 + k as f32 * 0.21;
+            let a = k as f32 * 1.4 + side as f32;
+            let col = if k % 3 == 0 { PASTELS[(k + v) % 6] } else { [0.36, 0.62, 0.32] };
+            m.blob(f.at(x + a.cos() * 0.16, y, a.sin() * 0.16), Vec3::splat(if k % 3 == 0 { 0.11 } else { 0.14 }), 2, 6, rgb(col));
+        }
+        // bouquet on top with streamers
+        m.blob(f.at(x, 2.9, 0.0), Vec3::new(0.38, 0.3, 0.38), 2, 7, rgb([0.4, 0.66, 0.36]));
+        for k in 0..6 {
+            let a = k as f32 / 6.0 * TAU;
+            m.blob(f.at(x + a.cos() * 0.26, 3.05, a.sin() * 0.26), Vec3::splat(0.12), 1, 5, rgb(PASTELS[(k + v + side) % 6]));
+        }
+        for k in 0..3 {
+            let z = (k as f32 - 1.0) * 0.15;
+            m.beam(f.p(x, 2.85, z), f.p(x + sx * 0.25, 1.7 + k as f32 * 0.2, z * 2.0), 0.05, rgb(PASTELS[(k * 2 + v) % 6]));
+        }
+        let px = f.p(x, 0.0, 0.0);
+        m.sway_since(mk, move |q| ((q.y - px.y - 2.4) / 1.0).clamp(0.0, 1.0) * 0.3);
+        // two villagers by each post, facing the road
+        for k in 0..2 {
+            let lx = sx * (hspan + 0.8 + k as f32 * 0.9);
+            let lz = -0.7 + k as f32 * 1.3;
+            let yaw = if sx > 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 } + (k as f32 - 0.5) * 0.4;
+            let g = sub_frame(&f, Vec3::new(lx, 0.0, lz), yaw);
+            villager(m, &g, v + side * 2 + k);
+        }
+    }
+    // table with a white cloth, a basket of sweets and a cake
+    let tx = hspan + 2.8;
+    let tz = 2.2;
+    m.cube(f.at(tx, 0.74, tz), Vec3::new(0.9, 0.04, 0.5), rgb(WHITE));
+    m.cube(f.at(tx, 0.55, tz - 0.5), Vec3::new(0.9, 0.2, 0.01), rgb(WHITE));
+    for (lx, lz) in [(-0.8f32, -0.4f32), (0.8, -0.4), (0.8, 0.4), (-0.8, 0.4)] {
+        m.beam(f.p(tx + lx, 0.0, tz + lz), f.p(tx + lx, 0.72, tz + lz), 0.06, rgb(WOOD_D));
+    }
+    m.frustum(f.at(tx - 0.4, 0.88, tz), 0.22, 0.28, 0.12, 8, rgb(WOOD), rgb(WOOD));
+    for k in 0..6 {
+        let a = k as f32 * 1.1;
+        m.blob(f.at(tx - 0.4 + a.cos() * 0.13, 1.02, tz + a.sin() * 0.13), Vec3::splat(0.07), 1, 5, rgb(PASTELS[k % 6]));
+    }
+    m.cylinder(f.at(tx + 0.35, 0.88, tz), 0.26, 0.1, 10, rgb([0.98, 0.95, 0.9]), rgb([0.98, 0.95, 0.9]));
+    m.cylinder(f.at(tx + 0.35, 1.04, tz), 0.18, 0.07, 10, rgb([0.98, 0.95, 0.9]), rgb([0.98, 0.85, 0.88]));
+    m.blob(f.at(tx + 0.35, 1.14, tz), Vec3::splat(0.06), 1, 5, rgb([0.95, 0.35, 0.4]));
 }
 
 #[allow(dead_code)]
@@ -1999,7 +2271,7 @@ pub fn catalogue_kinds(b: Biome) -> Vec<(PropKind, u8)> {
     v.extend_from_slice(&[(Gantry, 2), (PitBuilding, 0), (PitWall, 0), (Grandstand, 0), (Armco, 0), (TyreWall, 0), (BrakeBoard, 3), (BrakeBoard, 1), (AdBanner, 0), (AdBanner, 4), (TrackBridge, 0), (MarkerPost, 0), (LampPost, 0)]);
     v.extend_from_slice(&[(Gantry, 0), (Gantry, 1), (StageBoard, 0), (StageBoard, 1), (StageBoard, 2 | (2 << 3)), (StageBoard, 3), (TimingHut, 0), (MarshalPost, 0), (SafetyTape, 0), (WarningSign, 0), (WarningSign, 1), (WarningSign, 2), (WarningSign, 3), (WarningSign, 4), (BridgeRail, 0)]);
     let special: &[(PropKind, u8)] = match b {
-        Biome::Meadow => &[(Birch, 0), (Blossom, 0), (Pine, 0), (Mushroom, 0), (Cottage, 0), (Barn, 0), (Windmill, 0), (Sheep, 0), (Sheep, 1), (Cow, 0), (Cow, 1), (Beehive, 0), (FlowerField, 0), (FlowerField, 1)],
+        Biome::Meadow => &[(Church, 0), (WeddingGate, 0), (Oak, 0), (Oak, 1), (Birch, 0), (Blossom, 0), (Pine, 0), (Mushroom, 0), (Cottage, 0), (Barn, 0), (Windmill, 0), (Sheep, 0), (Sheep, 1), (Cow, 0), (Cow, 1), (Beehive, 0), (FlowerField, 0), (FlowerField, 1)],
         Biome::Autumn => &[(Birch, 1), (Pine, 1), (Mushroom, 1), (Barn, 1), (Cottage, 1), (Pumpkin, 2), (Scarecrow, 0), (HayWagon, 0), (Deer, 0), (Deer, 1), (FlowerField, 2)],
         Biome::Snow => &[(Pine, 0), (Pine, 1), (Birch, 0), (SkiCabin, 0), (Snowman, 0), (Snowman, 1), (FrozenPond, 0), (Deer, 0)],
         Biome::Desert => &[(Cactus, 0), (Cactus, 1), (Palm, 0), (Mesa, 0), (Tumbleweed, 0), (Adobe, 0), (Cow, 2)],

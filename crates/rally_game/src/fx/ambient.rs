@@ -63,7 +63,7 @@ fn population(b: Biome) -> &'static [(Group, u16)] {
 fn near_tree(track: &Track, p: Vec3, r: f32) -> Option<Vec3> {
     let mut best: Option<(f32, Vec3)> = None;
     track.for_each_prop_near(p, r, |pr| {
-        if matches!(pr.kind, PropKind::Tree | PropKind::Pine | PropKind::Bush | PropKind::Palm | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine) {
+        if matches!(pr.kind, PropKind::Tree | PropKind::Oak | PropKind::Pine | PropKind::Bush | PropKind::Palm | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine) {
             let d = pr.pos.distance_squared(p);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((d, pr.pos));

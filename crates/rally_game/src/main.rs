@@ -23,6 +23,7 @@ mod track_preview;
 mod weather_view;
 mod render;
 mod settings;
+mod special_mode;
 mod spectate;
 mod ui;
 

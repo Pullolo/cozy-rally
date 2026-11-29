@@ -15,6 +15,7 @@ pub mod pacenotes;
 pub mod race;
 pub mod racing_line;
 pub mod rng;
+pub mod special;
 pub mod surface;
 pub mod surfacemap;
 pub mod terrain;

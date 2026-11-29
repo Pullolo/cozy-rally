@@ -454,6 +454,7 @@ impl App {
         let sub = match kind {
             CampaignKind::Rally => "Time-trial stages from A to B. Earn golds to open new chapters.",
             CampaignKind::Circuit => "Races and hot laps on the circuits. Win for gold, and keep an eye on the sky.",
+            CampaignKind::Event => "Event races: a new event every day, and the specials.",
         };
         text(sub, m + 8.0 * s, m + 76.0 * s, 18.0 * s, INK);
         let tally = format!("{golds}");

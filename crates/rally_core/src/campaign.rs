@@ -19,6 +19,9 @@ pub enum CampaignKind {
     #[default]
     Rally,
     Circuit,
+    /// Event races (`special.rs`): the event of the day and the hand-made specials. Not in
+    /// `ALL` (the campaign screen's Rally / Circuit switch); it has its own screen.
+    Event,
 }
 
 impl CampaignKind {
@@ -27,11 +30,12 @@ impl CampaignKind {
         match self {
             CampaignKind::Rally => "Rally",
             CampaignKind::Circuit => "Circuit",
+            CampaignKind::Event => "Event races",
         }
     }
     pub fn car_class(self) -> CarClass {
         match self {
-            CampaignKind::Rally => CarClass::Rally,
+            CampaignKind::Rally | CampaignKind::Event => CarClass::Rally,
             CampaignKind::Circuit => CarClass::Circuit,
         }
     }
@@ -175,6 +179,7 @@ fn stage_c(id: &str, name: &str, blurb: &str, seed: u64, biome: Biome, km: f32, 
             conditions,
             discipline: crate::track::Discipline::Rally,
             night: false,
+            special: None,
         },
         cars,
         kind: EventKind::TimeTrial,
@@ -262,16 +267,23 @@ pub fn campaign_of(kind: CampaignKind) -> Vec<Chapter> {
     match kind {
         CampaignKind::Rally => campaign(),
         CampaignKind::Circuit => circuit_campaign(),
+        CampaignKind::Event => crate::special::chapters(),
     }
 }
 
-/// Stage / event by id (either campaign)
+/// Stage / event by id (either campaign, or an event race incl. any day's `daily-<n>`)
 pub fn find_stage(id: &str) -> Option<StageDef> {
+    if let Some(sp) = crate::special::resolve(id) {
+        return Some(sp.stage);
+    }
     CampaignKind::ALL.iter().flat_map(|k| campaign_of(*k)).flat_map(|c| c.stages).find(|s| s.id == id)
 }
 
 /// Which campaign an event belongs to
 pub fn campaign_kind_of(id: &str) -> Option<CampaignKind> {
+    if crate::special::is_special(id) {
+        return Some(CampaignKind::Event);
+    }
     CampaignKind::ALL.into_iter().find(|k| campaign_of(*k).iter().any(|c| c.stages.iter().any(|s| s.id == id)))
 }
 

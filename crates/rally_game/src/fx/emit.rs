@@ -940,7 +940,7 @@ impl Fx {
         });
         let style = &world.track.style;
         match best.map(|b| (b.1, b.2, b.3)) {
-            Some((PropKind::Tree | PropKind::Pine | PropKind::Palm | PropKind::Bush | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine, ppos, scale)) => {
+            Some((PropKind::Tree | PropKind::Oak | PropKind::Pine | PropKind::Palm | PropKind::Bush | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine, ppos, scale)) => {
                 let bush = matches!(best.unwrap().1, PropKind::Bush);
                 let n = (14.0 + 26.0 * k) as usize;
                 for _ in 0..n {
@@ -1111,6 +1111,23 @@ impl Fx {
         for _ in 0..6 {
             let pos = a.centre + a.right * self.rng.r(-a.half, a.half);
             self.spawn_twinkle(pos, [1.0, 1.0, 0.9], Vec3::Y * 1.5, Prio::Burst);
+        }
+    }
+
+    /// Event races: the villagers cheer and throw sweets when you stop at a wedding gate
+    pub fn gate_cheer(&mut self, centre: Vec3, right: Vec3, half: f32) {
+        let fwd = Vec3::Y.cross(right).normalize_or_zero();
+        for _ in 0..140 {
+            let side = if self.rng.f() < 0.5 { -1.0 } else { 1.0 };
+            let pos = centre + right * side * self.rng.r(half * 0.8, half + 1.5) + Vec3::Y * self.rng.r(1.0, 1.8);
+            let dir = (-right * side * 0.7 + Vec3::Y + fwd * self.rng.r(-0.5, 0.5) + self.rng.ball() * 0.3).normalize();
+            let sp = self.rng.r(4.0, 8.0);
+            self.confetti(pos, dir * sp);
+        }
+        for _ in 0..16 {
+            let pos = centre + right * self.rng.r(-half, half) + Vec3::Y * self.rng.r(1.0, 2.5);
+            let c = self.rng.pick(&PASTEL);
+            self.spawn_twinkle(pos, c, Vec3::Y * 0.8, Prio::Burst);
         }
     }
 

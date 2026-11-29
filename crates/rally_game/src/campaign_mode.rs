@@ -436,7 +436,8 @@ pub fn frame(sess: &mut RaceSession) {
                     }
                 }
             }),
-            WorldEvent::Race(RaceEvent::Finish { car: c, time, place }) if c == car => finished = Some((time, place)),
+            // event races: gates driven through add their penalty to the time
+            WorldEvent::Race(RaceEvent::Finish { car: c, time, place }) if c == car => finished = Some((time + crate::special_mode::penalty(sess, car), place)),
             WorldEvent::Race(RaceEvent::Finish { car: c, time, place: 2 }) if c != car => second = Some(time),
             _ => {}
         }

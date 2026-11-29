@@ -54,6 +54,8 @@ pub struct CarRender {
     pub head_lights: GpuMesh,
     pub brake_lights: GpuMesh,
     pub reverse_lights: GpuMesh,
+    /// Event race dressing (wedding ribbons, sign) and its tin cans' mounts (car local)
+    pub dressing: Option<(GpuMesh, Vec<Vec3>)>,
 }
 
 pub struct RaceSession {
@@ -84,6 +86,8 @@ pub struct RaceSession {
     /// Online, after finishing: player 1's camera follows this car instead of their own
     /// (`set_spectate`); their own car keeps coasting on autopilot
     pub spectate: Option<usize>,
+    /// Event race run time (wedding gates); None on normal tracks
+    pub special: Option<crate::special_mode::SpecialRun>,
 }
 
 const AI_NAMES: [&str; 8] = ["Hazel", "Juniper", "Basil", "Clover", "Fern", "Rowan", "Maple", "Pebble"];
@@ -151,9 +155,14 @@ impl RaceSession {
             .cars
             .iter()
             .zip(paints.iter())
-            .map(|(c, &p)| {
+            .enumerate()
+            .map(|(i, (c, &p))| {
                 let m = car_model(&c.spec, PAINTS[p % PAINTS.len()]);
+                // event races dress the human cars (local and online), not the AI rivals
+                let human = !matches!(world.controllers[i], Controller::Ai);
+                let dressing = if human { crate::special_mode::dressing_for(&track, &m.body).map(|d| (gpu.upload(&d.mesh), d.can_mounts)) } else { None };
                 CarRender {
+                    dressing,
                     body: gpu.upload(&m.body),
                     wheel: gpu.upload(&m.wheel),
                     glass: gpu.upload(&m.glass),
@@ -182,7 +191,8 @@ impl RaceSession {
         let night = config.track.night.then(|| crate::night::Night::new(world.cars.len(), &track, config.track.seed));
         let fx = Fx::new(&world);
         let tt = crate::gameplay::session_start(&config, &local_cars, gpu); // [gameplay]
-        RaceSession { config, world, scene, cars, names, ais, players, alpha: 0.0, time: 0.0, frame_events: Vec::new(), paused: false, fx, tt, paints, cam_override: None, hold: false, night, spectate: None }
+        let special = crate::special_mode::SpecialRun::new(&track, world.cars.len());
+        RaceSession { config, world, scene, cars, names, ais, players, alpha: 0.0, time: 0.0, frame_events: Vec::new(), paused: false, fx, tt, paints, cam_override: None, hold: false, night, spectate: None, special }
     }
 
     pub fn free(self, gpu: &mut Gpu) {
@@ -358,6 +368,11 @@ impl RaceSession {
             return View::new(view, proj, eye);
         }
         let cam = &self.players[player].cam;
+        if let Some((eye, target)) = crate::special_mode::debug_view(self.track()) {
+            let v = Mat4::look_at_rh(eye, target, Vec3::Y);
+            let p = Mat4::perspective_rh_gl(58f32.to_radians(), vp.w / vp.h.max(1.0), 0.25, 2200.0);
+            return View::new(v, p, eye);
+        }
         if let Some(cs) = debug_cam_s(self.track()) {
             let (eye, target) = crate::render::bench::chase_pose(self.track(), cs);
             let v = Mat4::look_at_rh(eye, target, Vec3::Y);
@@ -469,6 +484,12 @@ impl RaceSession {
             };
             let m = Mat4::from_rotation_translation(rot, pos);
             gpu.draw(&self.cars[i].body, view, &env, m, &p, false);
+            if let Some((dress, mounts)) = &self.cars[i].dressing {
+                gpu.draw(dress, view, &env, m, &DrawParams { rim: 0.3, gloss: 0.2, ..Default::default() }, false);
+                if !shadow_pass {
+                    crate::special_mode::draw_cans(self, gpu, view, i, mounts);
+                }
+            }
             let wp = DrawParams { gloss: 0.15, ..Default::default() };
             for w in &car.wheels {
                 let side = if w.local_mount.x < 0.0 { -1.0 } else { 1.0 };

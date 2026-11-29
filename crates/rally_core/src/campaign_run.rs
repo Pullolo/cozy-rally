@@ -43,7 +43,12 @@ pub fn reference_car(stage: &StageDef) -> u8 {
 /// Drive a stage headless with a near-optimal autopilot (one lap / A to B).
 pub fn reference_run(stage: &StageDef) -> Option<ReferenceRun> {
     let track = Arc::new(Track::generate(&stage.params));
-    reference_run_laps(track, reference_car(stage), stage.laps.max(1))
+    // event races: the reference AI drives through the wedding gates; allow for the stops
+    let extra = crate::special::reference_allowance(&stage.params);
+    reference_run_laps(track, reference_car(stage), stage.laps.max(1)).map(|mut r| {
+        r.time += extra;
+        r
+    })
 }
 
 pub fn reference_run_on(track: Arc<Track>, car: u8) -> Option<ReferenceRun> {
