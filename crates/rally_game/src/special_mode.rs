@@ -31,7 +31,28 @@ pub struct SpecialRun {
     anims: Vec<Vec<RibbonAnim>>,
     /// HUD toast: (text, good?, until wall time)
     toast: Option<(String, bool, f64)>,
+    /// Checkpoint moments already played (index into def.moments)
+    moments_done: Vec<bool>,
+    /// A landmark postcard on screen
+    postcard: Option<Postcard>,
+    /// Fireworks writing words over the finish
+    pub show: Option<crate::fireworks::Show>,
+    /// Camera for the finish show (eye, target, fov): the results screen uses it
+    pub finish_cam: Option<(Vec3, Vec3, f32)>,
 }
+
+/// A small framed view of a landmark while you keep driving
+struct Postcard {
+    eye: Vec3,
+    target: Vec3,
+    caption: String,
+    /// Arc length of the landmark (its weather)
+    s: f32,
+    /// Session time it appeared
+    start: f32,
+}
+
+const POSTCARD_TIME: f32 = 4.8;
 
 impl SpecialRun {
     pub fn new(track: &Track, cars: usize) -> Option<SpecialRun> {
@@ -39,7 +60,8 @@ impl SpecialRun {
         let gates = special::gate_positions(track);
         let runs = (0..cars).map(|_| GateRun::new(track)).collect();
         let anims = (0..cars).map(|_| vec![RibbonAnim::default(); gates.len()]).collect();
-        Some(SpecialRun { def, gates, runs, anims, toast: None })
+        let moments_done = vec![false; def.moments.len()];
+        Some(SpecialRun { def, gates, runs, anims, toast: None, moments_done, postcard: None, show: None, finish_cam: None })
     }
 
     /// Seconds added to `car`'s time (gates driven through)
@@ -71,6 +93,10 @@ pub fn penalty(sess: &RaceSession, car: usize) -> f32 {
 
 /// Per-frame event logic (gameplay::frame, before campaign_mode records a finish)
 pub fn frame(sess: &mut RaceSession) {
+    if sess.special.is_none() {
+        return;
+    }
+    moments(sess);
     let Some(sp) = sess.special.as_mut() else { return };
     if sess.world.race.clock <= 0.0 {
         return;
@@ -112,6 +138,138 @@ pub fn frame(sess: &mut RaceSession) {
     }
 }
 
+/// Checkpoint moments of player 1: postcards mid-race, the fireworks show at the finish
+fn moments(sess: &mut RaceSession) {
+    let mode = crate::settings::get().moments;
+    let Some(p0) = sess.players.first().map(|p| p.car) else { return };
+    let split = sess.players.len() > 1;
+    let now = sess.time;
+    let racer = sess.world.race.racers[p0].clone();
+    let track = sess.world.track.clone();
+    let Some(sp) = sess.special.as_mut() else { return };
+    for k in 0..sp.def.moments.len() {
+        if sp.moments_done[k] {
+            continue;
+        }
+        let m = sp.def.moments[k].clone();
+        let due = match m.at {
+            special::MomentAt::Progress(f) => racer.progress >= f && !racer.finished,
+            special::MomentAt::Finish => racer.finished,
+        };
+        if !due {
+            continue;
+        }
+        sp.moments_done[k] = true;
+        if mode == 2 {
+            continue; // Off
+        }
+        match m.show {
+            special::MomentShow::Landmark { kind, caption } => {
+                if split {
+                    continue;
+                }
+                if let Some((eye, target, s)) = landmark_view(&track, kind) {
+                    sp.postcard = Some(Postcard { eye, target, caption, s, start: now });
+                    crate::audio::split_chime(true);
+                }
+            }
+            special::MomentShow::Fireworks { words } => {
+                if mode != 0 {
+                    continue; // postcards only
+                }
+                let mut words = words.clone();
+                let msg = crate::dotfont::sanitize(&crate::settings::load_message(), 28);
+                if !msg.is_empty() {
+                    if words.is_empty() {
+                        words.push(msg);
+                    } else {
+                        words[0] = msg;
+                    }
+                }
+                if let Some((cam, centre, right)) = finish_show_place(&track) {
+                    sp.show = Some(crate::fireworks::Show::new(&words, centre, right, 36.0, 28.0, now + 0.6));
+                    sp.finish_cam = Some(cam);
+                }
+            }
+        }
+    }
+    if let Some(show) = sp.show.as_mut() {
+        for _ in 0..show.take_booms(now).min(3) {
+            // a soft, distant thump for each burst
+            crate::audio::world_event(&rally_core::world::WorldEvent::Landing { car: p0, strength: 9.0 }, 70.0);
+        }
+    }
+    if sp.postcard.as_ref().is_some_and(|p| now - p.start > POSTCARD_TIME) {
+        sp.postcard = None;
+    }
+}
+
+/// A view of the first prop of `kind`, from the road ~26 m before it: (eye, target, its s)
+fn landmark_view(track: &Track, kind: PropKind) -> Option<(Vec3, Vec3, f32)> {
+    let c = track.props.iter().find(|p| p.kind == kind)?;
+    let q = track.query(c.pos, None);
+    let s = track.samples[q.index];
+    let fw = Vec3::new(s.tangent.x, 0.0, s.tangent.z).normalize_or_zero();
+    let to = ((c.pos - s.pos) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+    let eye = s.pos - fw * 24.0 - to * 5.0 + Vec3::Y * 3.0;
+    Some((eye, c.pos + Vec3::Y * 6.0 + fw * 3.0, q.s))
+}
+
+/// Where the finish fireworks go: above the church (or the finish line), with the camera
+/// that watches them from the road. Returns ((eye, target, fov), show centre, text right axis).
+fn finish_show_place(track: &Track) -> Option<((Vec3, Vec3, f32), Vec3, Vec3)> {
+    let (anchor, fi) = match track.props.iter().find(|p| p.kind == PropKind::Church) {
+        Some(c) => (c.pos, track.query(c.pos, None).index),
+        None => {
+            let fi = track.finish_index();
+            (track.samples[fi].pos, fi)
+        }
+    };
+    let ei = fi.saturating_sub(24);
+    let se = track.samples[ei];
+    let side = ((anchor - track.samples[fi].pos) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+    let eye = se.pos + Vec3::Y * 2.6 - side * 3.5;
+    let centre = anchor + Vec3::Y * 27.0 - side * 4.0;
+    let d = ((centre - eye) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+    let right = d.cross(Vec3::Y).normalize_or_zero();
+    // the results screen covers the left and the top right: aim so the show sits right of
+    // centre, a little low (the camera looks a bit left of the show and above it)
+    let dist = (centre - eye).length();
+    let target = centre - right * (dist * 0.4) + Vec3::Y * (dist * 0.12);
+    // write the words parallel to the camera's image plane, so they don't look skewed
+    let look = ((target - eye) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
+    let cam_right = look.cross(Vec3::Y).normalize_or_zero();
+    Some(((eye, target, 64f32.to_radians()), centre, cam_right))
+}
+
+/// The postcard's inset viewport and camera (player 1's view), and the weather position
+pub fn postcard_view(sess: &RaceSession, sw: f32, sh: f32) -> Option<(Viewport, View, f32)> {
+    let sp = sess.special.as_ref()?;
+    let pc = sp.postcard.as_ref()?;
+    if sess.cam_override.is_some() {
+        return None;
+    }
+    let r = postcard_rect(sess.time - pc.start, sw, sh)?;
+    let v = Mat4::look_at_rh(pc.eye, pc.target, Vec3::Y);
+    let p = Mat4::perspective_rh_gl(48f32.to_radians(), r.w / r.h.max(1.0), 0.25, 2200.0);
+    Some((r, View::new(v, p, pc.eye), pc.s))
+}
+
+/// Inset rectangle at age `t` (slides in from the left, out again); None when hidden
+fn postcard_rect(t: f32, sw: f32, _sh: f32) -> Option<Viewport> {
+    if !(0.0..POSTCARD_TIME).contains(&t) {
+        return None;
+    }
+    let s = scale();
+    let w = (sw * 0.3).clamp(220.0 * s, 400.0 * s);
+    let h = w * 0.6;
+    let k_in = ease_back((t / 0.45).min(1.0));
+    let k_out = ((POSTCARD_TIME - t) / 0.4).clamp(0.0, 1.0);
+    let k = k_in.min(k_out);
+    let x = 22.0 * s - (1.0 - k) * (w + 60.0 * s);
+    Some(Viewport { x, y: 158.0 * s, w, h })
+}
+
 /// Local +X of a gate prop (across the road), unit
 fn gate_axis(p: &Prop) -> Vec3 {
     Quat::from_rotation_y(p.rot_y) * Vec3::X
@@ -120,6 +278,9 @@ fn gate_axis(p: &Prop) -> Vec3 {
 /// Ribbons across the road, from the viewer's point of view (gameplay overlays)
 pub fn draw_world(sess: &RaceSession, gpu: &mut Gpu, view: &View, player: usize) {
     let Some(sp) = sess.special.as_ref() else { return };
+    if let Some(show) = &sp.show {
+        show.draw(gpu, view, &sess.scene.env, sess.time);
+    }
     if sp.gates.is_empty() {
         return;
     }
@@ -257,11 +418,45 @@ pub fn draw_hud(sess: &RaceSession, player: usize, vp: &Viewport) {
             }
         }
     }
+    if player == 0 {
+        if let Some(pc) = &sp.postcard {
+            if let Some(r) = postcard_rect(sess.time - pc.start, macroquad::prelude::screen_width(), macroquad::prelude::screen_height()) {
+                let b = 7.0 * k;
+                // cream postcard border with a soft shadow, a stamp and the caption
+                soft_shadow(r.x - b, r.y - b, r.w + 2.0 * b, r.h + 2.0 * b + 34.0 * k, 10.0 * k, 0.8);
+                let edge = with_alpha(CREAM, 0.98);
+                rounded_rect(r.x - b, r.y - b, r.w + 2.0 * b, b, 4.0 * k, edge);
+                rounded_rect(r.x - b, r.y, b, r.h, 0.0, edge);
+                rounded_rect(r.x + r.w, r.y, b, r.h, 0.0, edge);
+                rounded_rect(r.x - b, r.y + r.h, r.w + 2.0 * b, b + 34.0 * k, 4.0 * k, edge);
+                text_centered(&pc.caption, r.x + r.w * 0.5, r.y + r.h + 25.0 * k, 17.0 * k, INK);
+                let (sx, sy, sz) = (r.x + r.w - 40.0 * k, r.y + 8.0 * k, 32.0 * k);
+                rounded_rect(sx, sy, sz, sz * 1.15, 3.0 * k, with_alpha(PEACH, 0.95));
+                rounded_rect_outline(sx + 3.0 * k, sy + 3.0 * k, sz - 6.0 * k, sz * 1.15 - 6.0 * k, 2.0 * k, 1.5 * k, CREAM);
+                heart(sx + sz * 0.5, sy + sz * 0.6, 7.0 * k, CREAM);
+            }
+        }
+    }
     if let Some((txt, good, until)) = &sp.toast {
         if get_time() < *until && player == 0 {
             text_outlined_centered(txt, cx, vp.y + vp.h * 0.3, 32.0 * k, if *good { MINT } else { PEACH });
         }
     }
+}
+
+/// A little heart (two circles and a triangle), centred at (cx, cy)
+fn heart(cx: f32, cy: f32, r: f32, c: macroquad::prelude::Color) {
+    use macroquad::prelude::{draw_circle, draw_triangle, vec2};
+    draw_circle(cx - r * 0.5, cy - r * 0.25, r * 0.55, c);
+    draw_circle(cx + r * 0.5, cy - r * 0.25, r * 0.55, c);
+    draw_triangle(vec2(cx - r * 1.03, cy - r * 0.05), vec2(cx + r * 1.03, cy - r * 0.05), vec2(cx, cy + r), c);
+}
+
+/// Camera for the results screen while the finish show plays (None: the usual orbit)
+pub fn results_camera(sess: &RaceSession) -> Option<(Vec3, Vec3, f32)> {
+    let sp = sess.special.as_ref()?;
+    let show = sp.show.as_ref()?;
+    (sess.time < show.start + show.duration() + 1.0).then_some(sp.finish_cam?)
 }
 
 /// Screenshot hook `COZY_SPECIAL_CAM=church|gate0|gate1|...`: look at an event's set piece

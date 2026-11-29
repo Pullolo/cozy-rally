@@ -10,6 +10,15 @@ use rally_core::campaign::Medal;
 use rally_core::race::format_time;
 use rally_core::special::{self, Dressing, Look, SpecialDef};
 
+thread_local! {
+    /// The fireworks message being edited on this screen (loaded on first use) and whether
+    /// its text field is active
+    static MESSAGE: std::cell::RefCell<Option<(String, Option<u8>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Longest fireworks message: two lines of 14
+pub const MESSAGE_MAX: usize = 28;
+
 /// "5 h 12 min" until the next event of the day
 fn countdown(secs: u64) -> String {
     let (h, m) = (secs / 3600, (secs % 3600) / 60);
@@ -61,7 +70,7 @@ impl App {
         rounded_rect(sw - m - nw, m + 12.0 * s, nw, 42.0 * s, 21.0 * s, with_alpha(CREAM, 0.95));
         text_mid(&next, sw - m - nw * 0.5, m + 33.0 * s, 18.0 * s, INK_SOFT);
 
-        self.focus.begin(1 + events.len() + 1);
+        self.focus.begin(1 + events.len() + 2 + 1);
         let top = m + 104.0 * s;
         let back_h = 50.0 * s;
         // the event list on the right keeps at least ~300 px
@@ -158,13 +167,39 @@ impl App {
             let best = v.and_then(|v| v.best).map(format_time).unwrap_or_else(|| "--:--".into());
             text_right(&best, rx + rw - 22.0 * s, y + card_h - 20.0 * s, 16.0 * s, INK);
         }
+        // ---- your fireworks message + checkpoint moments (bottom right)
+        let typing_now;
+        {
+            let ch = 176.0 * s;
+            let y = sh - m - ch;
+            soft_shadow(rx, y, rw, ch, 18.0 * s, 0.7);
+            rounded_rect(rx, y, rw, ch, 18.0 * s, with_alpha(CREAM, 0.96));
+            text("Your fireworks message", rx + 22.0 * s, y + 34.0 * s, 22.0 * s, INK);
+            text("Written in the sky at the finish, instead of the event's own word", rx + 22.0 * s, y + 58.0 * s, 15.0 * s, INK_SOFT);
+            let (mut msg, mut editing) = MESSAGE.with(|m| m.borrow_mut().get_or_insert_with(|| (crate::settings::load_message(), None)).clone());
+            let was_editing = editing.is_some();
+            text_field(&mut self.focus, &mut editing, 0, "Message", &mut msg, MESSAGE_MAX, TextKind::Plain, rx + 16.0 * s, y + 72.0 * s, rw - 32.0 * s, 44.0 * s);
+            if was_editing && editing.is_none() {
+                msg = crate::dotfont::sanitize(&msg, MESSAGE_MAX);
+                crate::settings::save_message(&msg);
+            }
+            typing_now = editing.is_some();
+            MESSAGE.with(|m| *m.borrow_mut() = Some((msg, editing)));
+            let mut st = crate::settings::get();
+            let d = selector(&mut self.focus, "Moments", crate::settings::MOMENT_NAMES[st.moments.min(2)], rx + 16.0 * s, y + 124.0 * s, rw - 32.0 * s, 42.0 * s, BUTTER);
+            if d != 0 {
+                st.moments = ((st.moments as i32 + d).rem_euclid(crate::settings::MOMENT_NAMES.len() as i32)) as usize;
+                crate::settings::set(st);
+                crate::settings::save();
+            }
+        }
         let back = button_back(&mut self.focus, "Back", m, sh - m - back_h, lw.min(380.0 * s), back_h, CREAM);
         if let Some((ch, st)) = pick {
             self.camp.enter_events();
             self.camp.chapter = ch;
             self.camp.stage = st;
             self.goto(Screen::StageIntro);
-        } else if back || self.focus.back {
+        } else if back || (self.focus.back && !typing_now) {
             if self.focus.back {
                 audio::ui_sound(audio::UiSound::Back);
             }

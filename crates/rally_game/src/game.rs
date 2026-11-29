@@ -412,12 +412,25 @@ impl RaceSession {
         let sh = macroquad::window::screen_height();
         let vps = self.viewports(sw, sh);
         let shadows = gpu.begin_frame(crate::render::quality());
-        for (i, vp) in vps.iter().enumerate() {
-            let view = self.view_for(i, vp);
+        // (viewport index, viewport, camera, weather position override, inset?)
+        let mut jobs: Vec<(usize, Viewport, View, Option<f32>, bool)> = vps
+            .into_iter()
+            .enumerate()
+            .map(|(i, vp)| {
+                let view = self.view_for(i, &vp);
+                (i, vp, view, None, false)
+            })
+            .collect();
+        // event races: a postcard of a landmark, drawn into a small inset over player 1's view
+        if let Some((vp, view, s)) = crate::special_mode::postcard_view(self, sw, sh) {
+            jobs.push((0, vp, view, Some(s), true));
+        }
+        for (i, vp, view, s_override, inset) in jobs {
+            let vp = &vp;
             // each player's weather comes from their own position on the stage (or the
             // position of the car they are watching)
-            let viewer = if self.cam_override.is_some() || i >= self.players.len() { None } else { Some(self.view_car(i)) };
-            let s = debug_cam_s(self.track()).unwrap_or_else(|| viewer.map_or(0.0, |c| self.world.race.racers[c].s));
+            let viewer = if self.cam_override.is_some() || inset || i >= self.players.len() { None } else { Some(self.view_car(i)) };
+            let s = s_override.or_else(|| debug_cam_s(self.track())).unwrap_or_else(|| viewer.map_or(0.0, |c| self.world.race.racers[c].s));
             let mut look = crate::render::weather::look_at(&self.world.track, s, self.time);
             match &self.night {
                 Some(n) => {
@@ -428,14 +441,14 @@ impl RaceSession {
                 None => gpu.set_lights(&[]),
             }
             gpu.set_weather(look);
-            if shadows {
+            if shadows && !inset {
                 if let Some(light) = gpu.begin_shadow(&view, &self.scene.env) {
                     self.scene.draw_shadow_casters(gpu, &light, view.eye);
                     self.draw_cars(gpu, &light);
                     gpu.end_shadow();
                 }
             }
-            gpu.set_view_speed(self.players.get(i).map_or(0.0, |p| p.cam.speed_fx));
+            gpu.set_view_speed(if inset { 0.0 } else { self.players.get(i).map_or(0.0, |p| p.cam.speed_fx) });
             gpu.begin_scene((vp.x * dpi) as i32, (vp.y * dpi) as i32, (vp.w * dpi) as i32, (vp.h * dpi) as i32);
             self.scene.draw_opaque(gpu, &view);
             self.draw_cars(gpu, &view);
@@ -448,11 +461,17 @@ impl RaceSession {
                 n.draw_fireflies(gpu, &view, &self.scene.env, self.time);
                 n.draw_posts(gpu, &view, &self.scene.env);
             }
-            crate::gameplay::draw_world_overlays(self, gpu, &view, i); // [gameplay] racing line + ghost
+            if !inset {
+                crate::gameplay::draw_world_overlays(self, gpu, &view, i); // [gameplay] racing line + ghost
+            } else {
+                crate::special_mode::draw_world(self, gpu, &view, i);
+            }
             perf::end(Sec::Fx);
             perf::begin(Sec::Scene);
             gpu.set_shadow_receive(true);
-            extra(gpu, &view, i);
+            if !inset {
+                extra(gpu, &view, i);
+            }
             self.scene.draw_transparent(gpu, &view);
             gpu.end_scene();
         }

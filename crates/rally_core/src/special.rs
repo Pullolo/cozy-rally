@@ -59,6 +59,32 @@ pub enum FinishScene {
     Church,
 }
 
+/// When a checkpoint moment plays
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MomentAt {
+    /// The local player passes this fraction of the stage (0 = start, 1 = finish)
+    Progress(f32),
+    /// The local player crosses the finish line
+    Finish,
+}
+
+/// What a moment shows
+#[derive(Clone, Debug, PartialEq)]
+pub enum MomentShow {
+    /// A look at a set piece (first prop of that kind) with a caption. Mid-race this is a
+    /// postcard: a small framed view while you keep driving.
+    Landmark { kind: PropKind, caption: String },
+    /// Fireworks writing words in the sky (one after another) over the finish set piece.
+    /// The player's own message (Event races screen) replaces the first word.
+    Fireworks { words: Vec<String> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moment {
+    pub at: MomentAt,
+    pub show: MomentShow,
+}
+
 #[derive(Clone, Debug)]
 pub struct SpecialDef {
     /// The race itself (id, name, blurb, params with `special` set, cars, kind)
@@ -72,6 +98,8 @@ pub struct SpecialDef {
     pub gates: Vec<f32>,
     /// Stretches lined with tall oaks on both sides (fractions of the stage, from..to)
     pub avenues: Vec<(f32, f32)>,
+    /// Checkpoint moments: postcards of landmarks, fireworks at the finish
+    pub moments: Vec<Moment>,
     /// Can be the event of the day
     pub daily: bool,
     /// The event of the day picks one of these (look, weather) for its day
@@ -138,6 +166,10 @@ pub fn specials() -> Vec<SpecialDef> {
         finish: FinishScene::Church,
         gates: vec![0.36, 0.72],
         avenues: vec![(0.04, 0.3), (0.45, 0.62), (0.8, 0.98)],
+        moments: vec![
+            Moment { at: MomentAt::Progress(0.55), show: MomentShow::Landmark { kind: PropKind::Church, caption: "The guests are waiting at the church".into() } },
+            Moment { at: MomentAt::Finish, show: MomentShow::Fireworks { words: vec!["TAK!".into(), "♥".into()] } },
+        ],
         daily: true,
         variations: vec![(Look::Day, Fixed(Clear)), (Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Overcast)), (Look::Golden, Fixed(Drizzle))],
         base_id: "sp-church-run".into(),
@@ -521,8 +553,8 @@ impl GateRun {
             if s > g - GATE_ZONE_BEFORE && s < line && speed < GATE_STOP_SPEED {
                 self.state[k] = GateState::Open;
                 out.push(GateEvent::Opened(k));
-            } else if prev <= line && s > line && s - prev < 400.0 {
-                // crossed the ribbon without stopping (a reset jumping far is no crossing)
+            } else if prev <= line && s > line {
+                // crossed the ribbon without stopping (resets only ever move back)
                 self.state[k] = GateState::Snapped;
                 self.penalty += GATE_PENALTY;
                 out.push(GateEvent::Rude(k));

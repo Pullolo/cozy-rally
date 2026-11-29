@@ -25,6 +25,8 @@ mod render;
 mod settings;
 mod special_mode;
 mod special_screens;
+mod dotfont;
+mod fireworks;
 mod spectate;
 mod ui;
 

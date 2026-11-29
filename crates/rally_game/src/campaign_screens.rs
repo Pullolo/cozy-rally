@@ -814,6 +814,10 @@ impl App {
         let dt = get_frame_time().min(0.05);
         sess.update(dt, None);
         self.results_cine.update(sess, dt);
+        // event races: watch the fireworks over the church while they last
+        if let Some(cam) = crate::special_mode::results_camera(sess) {
+            sess.cam_override = Some(cam);
+        }
         let horizon = sess.scene.sky_horizon;
         clear_background(Color::new(horizon[0], horizon[1], horizon[2], 1.0));
         sess.draw_3d(&mut self.gpu, |_, _, _| {});
