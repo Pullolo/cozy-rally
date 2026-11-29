@@ -51,6 +51,8 @@ struct PostLight {
     head: Vec3,
     dir: Vec3,
     range: f32,
+    /// A campfire / bonfire: orange, wide, flickering (else a floodlight mast)
+    fire: bool,
 }
 
 /// Car headlamps take at most this many lights; floodlights get the rest
@@ -80,8 +82,10 @@ impl Night {
                 let q = track.query(head, None);
                 let aim = track.samples[q.index].pos;
                 let to = aim - head;
-                PostLight { head, dir: to.normalize_or(Vec3::NEG_Y), range: to.length() + 20.0 }
+                PostLight { head, dir: to.normalize_or(Vec3::NEG_Y), range: to.length() + 20.0, fire: false }
             })
+            // campfires and midsummer bonfires light up the night around them
+            .chain(track.props.iter().filter(|p| p.kind == rally_core::track::PropKind::Campfire).map(|p| PostLight { head: p.pos + Vec3::Y * 3.2, dir: Vec3::NEG_Y, range: 20.0, fire: true }))
             .collect();
         let firefly_color = match biome {
             Biome::Snow | Biome::Taiga => [0.0; 3], // no fireflies in the snow
@@ -241,13 +245,13 @@ impl Night {
         self.post_lights(&mut out, viewer.map(|v| {
             let (p, r) = interp(&sess.world.cars[v], sess.alpha);
             p + r * Vec3::new(0.0, 0.0, -25.0)
-        }).unwrap_or(eye));
+        }).unwrap_or(eye), sess.time);
         out
     }
 
     /// The floodlights nearest to `focus` (a point a little ahead of the viewer's car).
     /// The last ones in the budget fade with distance so pools never pop on or off.
-    fn post_lights(&self, out: &mut Vec<SpotLight>, focus: Vec3) {
+    fn post_lights(&self, out: &mut Vec<SpotLight>, focus: Vec3, time: f32) {
         let budget = MAX_LIGHTS - out.len();
         if budget == 0 || self.posts.is_empty() {
             return;
@@ -260,6 +264,13 @@ impl Night {
         for &(d, p) in near.iter().take(budget) {
             let w = ((cutoff - d) / 22.0).clamp(0.0, 1.0) * ((POST_LIGHT_DIST - d) / 40.0).clamp(0.0, 1.0);
             if w <= 0.01 {
+                continue;
+            }
+            if p.fire {
+                // a wide warm pool that flickers like flames
+                let flick = 0.85 + 0.15 * ((time * 11.0 + p.head.x).sin() * (time * 7.3 + p.head.z).sin());
+                let k = 2.6 * w * flick;
+                out.push(SpotLight { pos: p.head, dir: p.dir, color: [1.0 * k, 0.55 * k, 0.22 * k], range: p.range, cos_inner: 50f32.to_radians().cos(), cos_outer: 84f32.to_radians().cos() });
                 continue;
             }
             let k = 2.8 * w * self.power;
@@ -284,10 +295,11 @@ impl Night {
             let right = tc.cross(Vec3::Y).normalize_or_zero();
             let up = right.cross(tc);
             // halo: bright core fading to a transparent ring (bigger far away so it reads)
-            let r = 1.1 + d * 0.012;
+            let r = if p.fire { 2.4 + d * 0.012 } else { 1.1 + d * 0.012 };
             let b = verts.len() as u16;
-            let core = p.head - Vec3::Y * 0.08 + tc * 0.4;
-            verts.push(Vertex { pos: core.to_array(), normal: [0.0, 1.0, 0.0], color: rgba([1.0, 0.86, 0.62], 0.95) });
+            let core = if p.fire { p.head - Vec3::Y * 2.4 + tc * 0.6 } else { p.head - Vec3::Y * 0.08 + tc * 0.4 };
+            let cc = if p.fire { [1.0, 0.62, 0.25] } else { [1.0, 0.86, 0.62] };
+            verts.push(Vertex { pos: core.to_array(), normal: [0.0, 1.0, 0.0], color: rgba(cc, 0.95) });
             let ring = 10u16;
             for j in 0..ring {
                 let a = j as f32 / ring as f32 * std::f32::consts::TAU;

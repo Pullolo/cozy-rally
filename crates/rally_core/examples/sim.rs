@@ -45,7 +45,9 @@ fn main() {
             continue;
         }
         let t0 = Instant::now();
-        let mut params = TrackParams { seed, biome: None, length_class: 1, ..Default::default() }.with_env_overrides();
+        // SIM_BIOME=<1..9>: race on one biome (index into ALL_BIOMES + 1), else the seed picks
+        let biome = std::env::var("SIM_BIOME").ok().and_then(|v| v.parse::<usize>().ok()).filter(|b| *b >= 1).map(|b| rally_core::biome::Biome::from_index(b - 1));
+        let mut params = TrackParams { seed, biome, length_class: 1, ..Default::default() }.with_env_overrides();
         // SIM_WEATHER=clear|drizzle|rain|storm|fog|snowfall|dynamic
         if let Ok(w) = std::env::var("SIM_WEATHER") {
             use rally_core::weather::{ConditionsSpec, WeatherPreset as P};

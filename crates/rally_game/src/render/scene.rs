@@ -71,6 +71,10 @@ pub fn grade_for(biome: Biome) -> Grade {
         Biome::Forest => Grade { lift: [0.96, 0.98, 1.03], gain: [1.03, 1.02, 0.97], saturation: 1.0, warmth: 0.45, softness: 0.2, ..d },
         // golden-hour winter: warm sunlit snow, lilac shade, soft glow round the low sun
         Biome::Taiga => Grade { lift: [0.96, 0.95, 1.05], gain: [1.05, 1.0, 0.95], saturation: 1.06, contrast: 1.05, warmth: 0.6, threshold: 0.92, knee: 0.4, softness: 0.15, ..d },
+        // bright summer: golden fields, clear blue
+        Biome::Poland => Grade { lift: [0.96, 0.97, 1.04], gain: [1.05, 1.01, 0.94], saturation: 1.1, warmth: 0.55, ..d },
+        // lush tropical: rich greens, warm soft light
+        Biome::Philippines => Grade { lift: [0.96, 0.98, 1.03], gain: [1.05, 1.02, 0.94], saturation: 1.14, warmth: 0.6, softness: 0.12, ..d },
     }
 }
 
@@ -215,6 +219,20 @@ impl<'a> GroundPainter<'a> {
         let dirt = smoothstep(0.45, 0.7, noise::fbm(x * 0.03 + 7.0, z * 0.03 - 3.0, 3, seed + 29));
         let canopy = self.canopy_at(x, z);
         match biome {
+            Biome::Poland => {
+                // patchwork of green pasture and golden wheat
+                let field = smoothstep(0.1, 0.45, noise::fbm(x * 0.011 - 20.0, z * 0.011, 2, seed + 23));
+                col = mix(st.ground_a, [0.90, 0.76, 0.34], field * 0.85);
+                col = mix(col, shade(st.road_edge, 0.8), dirt * 0.25);
+                col = mix(col, [0.24, 0.45, 0.24], (canopy * 0.55).min(0.6));
+            }
+            Biome::Philippines => {
+                // bright young rice in the flats, red earth showing through, deep green under the palms
+                let flat = smoothstep(0.92, 0.99, ny);
+                col = mix(col, [0.52, 0.80, 0.26], flat * meadow * 0.7);
+                col = mix(col, [0.68, 0.40, 0.26], dirt * 0.35);
+                col = mix(col, [0.18, 0.42, 0.20], (canopy * 0.6).min(0.65));
+            }
             Biome::Meadow | Biome::Coast => {
                 col = mix(col, [0.72, 0.82, 0.42], meadow * 0.35);
                 col = mix(col, shade(st.road_edge, 1.05), dirt * 0.45);
@@ -1241,7 +1259,7 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                 let r = rng.f32();
                 let near_shoulder = q.dist < hw + SHOULDER + 0.8;
                 match biome {
-                    Biome::Meadow | Biome::Coast => {
+                    Biome::Meadow | Biome::Coast | Biome::Poland | Biome::Philippines => {
                         if r < 0.13 && !near_shoulder {
                             let c = flowers[rng.range_i(0, if biome == Biome::Coast { 3 } else { 5 }) as usize];
                             for _ in 0..rng.range_i(2, 5) {

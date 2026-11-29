@@ -276,6 +276,22 @@ pub enum PropKind {
     WeddingGate,
     /// Big old oak (~14 m at scale 1): thick trunk, broad crown; lines event-race avenues
     Oak,
+    // --- Polish Countryside
+    /// White stork standing on its big stick nest atop a wooden pole (variant: 2 storks)
+    StorkNest,
+    /// Kapliczka: a small wayside shrine with a little roof, a cross and flowers
+    Shrine,
+    /// Golden wheat with red poppies and blue cornflowers (patch ~8 m * scale)
+    WheatField,
+    // --- Philippine Province
+    /// Bahay kubo: bamboo hut on stilts with a steep nipa roof; variant 1 = sari-sari store
+    BahayKubo,
+    /// Carabao (water buffalo)
+    Carabao,
+    /// Jeepney: long colourful jeep, parked (variant picks the paint)
+    Jeepney,
+    /// Banana plant
+    Banana,
 }
 
 /// Lamp head position on a `PropKind::LampPost` in prop-local metres (before scale)
@@ -511,6 +527,20 @@ fn natural_height(style: &BiomeStyle, biome: Biome, seed: u32, x: f32, z: f32) -
             let swell = noise::fbm(x * f * 0.45, z * f * 0.45, 2, seed + 23) * style.hill_amp * 0.8;
             let hummock = noise::fbm(x * f * 3.0, z * f * 3.0, 2, seed + 31) * style.hill_amp * 0.12;
             base * 0.6 + swell + hummock + detail
+        }
+        Biome::Poland => {
+            // the great plain: long gentle swells, a stream valley here and there
+            let swell = noise::fbm(x * f * 0.5, z * f * 0.5, 2, seed + 41) * style.hill_amp * 0.7;
+            base * 0.55 + swell + detail * 0.6
+        }
+        Biome::Philippines => {
+            // green hills; on some slopes rice terraces climb in steps of ~2 m
+            let m = noise::ridged(x * f * 0.9, z * f * 0.9, 3, seed + 53) * style.hill_amp * 0.55;
+            let h = base * 0.8 + m;
+            let zone = smoothstep(0.1, 0.35, noise::fbm(x * f * 0.6, z * f * 0.6, 2, seed + 61));
+            let step = 2.2;
+            let terr = (h / step).floor() * step + smoothstep(0.82, 1.0, (h / step).fract()) * step;
+            h + (terr - h) * zone * 0.92 + detail * (1.0 - zone)
         }
         _ => base + detail,
     }
@@ -2589,8 +2619,32 @@ impl<'a> PropPlacer<'a> {
                     }
                     let j = c + k * 10;
                     let lat = side * (self.edge(j) + rng.range(11.0, 15.0));
-                    let kind = if rng.chance(0.85) { PropKind::Cottage } else { PropKind::Barn };
-                    if self.beside_facing(kind, j, lat, rng.range(-2.0, 2.0), if kind == PropKind::Cottage { 3.6 } else { 4.6 }, rng.range_i(0, 3) as u8) {
+                    let tropical = self.t.biome == Biome::Philippines;
+                    let kind = if tropical { PropKind::BahayKubo } else if rng.chance(0.85) { PropKind::Cottage } else { PropKind::Barn };
+                    // Philippine villages: huts and the odd sari-sari store
+                    let variant = if tropical { rng.chance(0.3) as u8 } else { rng.range_i(0, 3) as u8 };
+                    let r = match kind {
+                        PropKind::Cottage => 3.6,
+                        PropKind::BahayKubo => 3.2,
+                        _ => 4.6,
+                    };
+                    if self.beside_facing(kind, j, lat, rng.range(-2.0, 2.0), r, variant) {
+                        if tropical {
+                            // palms and banana plants instead of a garden fence; a jeepney at the store
+                            let q = self.beside(j, side * (self.edge(j) + 7.5), rng.range(-6.0, 6.0));
+                            if self.clearance(q) > 5.0 {
+                                self.push(PropKind::Palm, q, rng.range(0.0, 6.28), rng.range(0.9, 1.3), 0.45, 0);
+                            }
+                            let q = self.beside(j, side * (self.edge(j) + 6.0), rng.range(-4.0, 4.0));
+                            self.push(PropKind::Banana, q, rng.range(0.0, 6.28), rng.range(0.7, 1.0), 0.0, 0);
+                            if variant == 1 {
+                                let q = self.beside(j + 3, side * (self.edge(j) + 5.0), 0.0);
+                                if self.clearance(q) > 3.5 {
+                                    self.push(PropKind::Jeepney, q, yaw_facing(self.fwd(j)), 1.0, 1.6, rng.range_i(0, 4) as u8);
+                                }
+                            }
+                            continue;
+                        }
                         // garden fence + flowers in front
                         let fp = self.beside(j, side * (self.edge(j) + 5.5), 0.0);
                         if self.clearance(fp) > 4.0 {
@@ -2603,6 +2657,16 @@ impl<'a> PropPlacer<'a> {
                 let cnt = rng.range_i(2, 5);
                 let at = c + rng.range_i(-15, 15) as isize;
                 self.crowd(rng, at, side, 3.5, cnt, 1.5);
+                if self.t.biome == Biome::Poland {
+                    // a wayside shrine at the village edge, storks nesting on a pole
+                    let (kind, k) = if side > 0.0 { (PropKind::Shrine, -40) } else { (PropKind::StorkNest, 40) };
+                    let q = self.beside(c + k, side * (self.edge(c + k) + 4.5), 0.0);
+                    if self.clearance(q) > 2.5 && !self.under_water(q.y, 0.3) {
+                        let s = self.smp(c + k);
+                        let face = yaw_facing(-((s.pos - q) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero());
+                        self.push(kind, q, face, 1.0, 0.4, rng.range_i(0, 3) as u8);
+                    }
+                }
             }
             // bunting strung across the road at both ends of the village
             for j in [c - 35, c + 35] {
@@ -3079,6 +3143,47 @@ impl<'a> PropPlacer<'a> {
                     self.around(rng, c, Reindeer, 2, 9.0, 15.0, 0.0, (0.9, 1.1), 12.0);
                     self.around(rng, c, SnowPine, 3, 10.0, 16.0, 0.45, (0.8, 1.1), 12.0);
                 }
+                (Biome::Poland, 0) => {
+                    // Zalipie cottage with flowers painted on its white walls, a shrine at the gate
+                    self.push(Cottage, c, face, 1.0, 3.6, v);
+                    self.around(rng, c, Shrine, 1, 6.0, 8.0, 0.4, (1.0, 1.0), 12.0);
+                    self.around(rng, c, Flowers, 4, 4.5, 7.0, 0.0, (0.8, 1.2), 10.0);
+                    self.around(rng, c, Oak, 1, 10.0, 14.0, 0.9, (0.8, 1.0), 14.0);
+                }
+                (Biome::Poland, 1) => {
+                    // farm: barn, storks nesting on the pole, haybales and cows
+                    self.push(Barn, c, face, 1.0, 4.6, v);
+                    self.around(rng, c, StorkNest, 1, 7.0, 10.0, 0.4, (1.0, 1.0), 12.0);
+                    self.around(rng, c, HayBale, 3, 6.0, 9.0, 0.8, (1.0, 1.0), 12.0);
+                    self.around(rng, c, Cow, 3, 10.0, 16.0, 0.0, (0.9, 1.1), 12.0);
+                }
+                (Biome::Poland, _) => {
+                    // golden wheat with poppies, a wooden windmill and a shrine at the crossroads
+                    self.push(Windmill, c, face, 1.0, 2.4, v);
+                    self.around(rng, c, WheatField, 3, 9.0, 15.0, 0.0, (1.0, 1.3), 12.0);
+                    self.around(rng, c, Shrine, 1, 6.0, 8.0, 0.4, (1.0, 1.0), 12.0);
+                }
+                (Biome::Philippines, 0) => {
+                    // bahay kubo under coconut palms, a carabao grazing, banana plants
+                    self.push(BahayKubo, c, face, 1.0, 3.2, 0);
+                    self.around(rng, c, Palm, 3, 6.0, 10.0, 0.45, (0.9, 1.3), 12.0);
+                    self.around(rng, c, Banana, 3, 4.5, 8.0, 0.3, (0.8, 1.2), 10.0);
+                    self.around(rng, c, Carabao, 2, 9.0, 15.0, 0.0, (0.9, 1.1), 12.0);
+                }
+                (Biome::Philippines, 1) => {
+                    // sari-sari store with a jeepney parked in front and banderitas
+                    self.push(BahayKubo, c, face, 1.0, 3.2, 1);
+                    self.around(rng, c, Jeepney, 1, 6.5, 8.0, 1.6, (1.0, 1.0), 12.0);
+                    self.around(rng, c, Palm, 2, 6.0, 10.0, 0.45, (0.9, 1.3), 12.0);
+                    self.around(rng, c, Flowers, 3, 4.0, 7.0, 0.0, (0.8, 1.2), 10.0);
+                }
+                (Biome::Philippines, _) => {
+                    // paddies: carabao working the field, a hut, banana plants
+                    self.push(BahayKubo, c, face, 0.9, 3.0, 0);
+                    self.around(rng, c, Carabao, 3, 8.0, 14.0, 0.0, (0.9, 1.1), 12.0);
+                    self.around(rng, c, Banana, 2, 5.0, 8.0, 0.3, (0.8, 1.2), 10.0);
+                    self.around(rng, c, Palm, 2, 9.0, 14.0, 0.45, (0.9, 1.3), 12.0);
+                }
                 (Biome::Forest, _) => {
                     // timber yard in a clearing
                     self.push(LogPile, c, face, 1.4, 2.4, v);
@@ -3177,6 +3282,13 @@ impl<'a> PropPlacer<'a> {
                     Biome::Forest => {
                         if r < 0.6 { PropKind::Grass } else if r < 0.78 { PropKind::Mushroom } else if r < 0.96 { PropKind::Bush } else { PropKind::Rock }
                     }
+                    // poppies and cornflowers in the verge, now and then a wayside shrine
+                    Biome::Poland => {
+                        if r < 0.45 { PropKind::Grass } else if r < 0.92 { PropKind::Flowers } else if r < 0.985 { PropKind::Bush } else { PropKind::Shrine }
+                    }
+                    Biome::Philippines => {
+                        if r < 0.45 { PropKind::Grass } else if r < 0.7 { PropKind::Flowers } else if r < 0.9 { PropKind::Bush } else { PropKind::Banana }
+                    }
                     // dry stalks through the snow, snow-capped juniper, spruce saplings
                     Biome::Taiga => {
                         if r < 0.5 { PropKind::Grass } else if r < 0.8 { PropKind::Bush } else if r < 0.92 { PropKind::SnowSpruce } else { PropKind::Rock }
@@ -3188,6 +3300,8 @@ impl<'a> PropPlacer<'a> {
                     PropKind::Bush => (rng.range(0.5, 0.8), 0.0),
                     // knee-to-head-high saplings: nothing to crash into
                     PropKind::SnowSpruce => (rng.range(0.12, 0.22), 0.0),
+                    PropKind::Shrine => (1.0, 0.0),
+                    PropKind::Banana => (rng.range(0.6, 0.9), 0.0),
                     _ => (rng.range(0.8, 1.3), 0.0),
                 };
                 self.push(kind, p, rng.range(0.0, 6.28), scale, radius, rng.range_i(0, 3) as u8);
@@ -3278,12 +3392,18 @@ impl<'a> PropPlacer<'a> {
                         Biome::Forest => {
                             if r < 0.04 { Rock } else if r < 0.42 { TallTree } else if r < 0.74 { Spruce } else if r < 0.8 { Birch } else if r < 0.88 { Bush } else if r < 0.92 { Mushroom } else { Grass }
                         }
+                        Biome::Poland => {
+                            if r < 0.03 { Rock } else if r < 0.2 { Oak } else if r < 0.36 { Tree } else if r < 0.5 { Birch } else if r < 0.58 { Pine } else if r < 0.68 { Bush } else if r < 0.8 { WheatField } else if r < 0.9 { Flowers } else { Grass }
+                        }
+                        Biome::Philippines => {
+                            if r < 0.03 { Rock } else if r < 0.48 { Palm } else if r < 0.62 { Banana } else if r < 0.72 { Tree } else if r < 0.84 { Bush } else if r < 0.9 { Flowers } else { Grass }
+                        }
                         Biome::Taiga => {
                             if r < 0.03 { Rock } else if r < 0.6 { SnowSpruce } else if r < 0.82 { SnowPine } else if r < 0.88 { Birch } else if r < 0.96 { Bush } else { Grass }
                         }
                     }
                 };
-                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine);
+                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak);
                 // forest / taiga: the big trunks stand close to the road (like a real forest
                 // stage); in the taiga right behind the snowbank
                 let tall_gap = match biome {
@@ -3296,13 +3416,16 @@ impl<'a> PropPlacer<'a> {
                 }
                 let scale = match kind {
                     Rock => rng.range(0.6, 2.2),
-                    Flowers | Bush | Grass | Mushroom | Tumbleweed => rng.range(0.7, 1.3),
+                    Flowers | Bush | Grass | Mushroom | Tumbleweed | Banana => rng.range(0.7, 1.3),
+                    WheatField => rng.range(0.9, 1.4),
+                    Oak => rng.range(0.75, 1.1),
                     Snowman => 1.0,
                     _ => rng.range(0.8, 1.45),
                 };
                 let radius = match kind {
                     Tree | Pine | Palm | Blossom => 0.45 * scale,
                     TallTree => 0.55 * scale,
+                    Oak => 0.9 * scale,
                     Spruce => 0.45 * scale,
                     SnowSpruce => 0.45 * scale,
                     SnowPine => 0.4 * scale,

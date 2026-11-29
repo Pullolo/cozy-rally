@@ -467,8 +467,9 @@ pub fn results_camera(sess: &RaceSession) -> Option<(Vec3, Vec3, f32)> {
 /// Screenshot hook `COZY_SPECIAL_CAM=church|gate0|gate1|...`: look at an event's set piece
 pub fn debug_view(track: &Track) -> Option<(Vec3, Vec3)> {
     let spec = std::env::var("COZY_SPECIAL_CAM").ok()?;
-    if spec == "church" {
-        let c = track.props.iter().find(|p| p.kind == PropKind::Church)?;
+    if spec == "church" || spec == "fire" {
+        let kind = if spec == "fire" { PropKind::Campfire } else { PropKind::Church };
+        let c = track.props.iter().find(|p| p.kind == kind)?;
         let q = track.query(c.pos, None);
         let s = track.samples[q.index];
         let fw = Vec3::new(s.tangent.x, 0.0, s.tangent.z).normalize();

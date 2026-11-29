@@ -25,6 +25,8 @@ fn biome_of(style: &BiomeStyle) -> Biome {
         "Seaside Cliffs" => Biome::Coast,
         "Mountain Forest" => Biome::Forest,
         "Snowy Taiga" => Biome::Taiga,
+        "Polish Countryside" => Biome::Poland,
+        "Philippine Province" => Biome::Philippines,
         _ => Biome::Meadow,
     }
 }
@@ -524,8 +526,10 @@ fn plinth(m: &mut MeshBuilder, f: &Frame, hx: f32, hz: f32) {
 
 fn cottage(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let b = biome_of(style);
-    let walls = [[0.98, 0.94, 0.84], [0.96, 0.88, 0.8], [0.9, 0.92, 0.96]][p.variant as usize % 3];
+    // Polish cottages are whitewashed (and painted with flowers, see `zalipie`)
+    let walls = if b == Biome::Poland { [0.97, 0.97, 0.95] } else { [[0.98, 0.94, 0.84], [0.96, 0.88, 0.8], [0.9, 0.92, 0.96]][p.variant as usize % 3] };
     let roof = match b {
+        Biome::Poland => [[0.78, 0.35, 0.28], [0.58, 0.46, 0.32], [0.36, 0.44, 0.6]][p.variant as usize % 3],
         Biome::Coast => [0.35, 0.55, 0.8],
         Biome::Autumn => [0.65, 0.35, 0.25],
         Biome::Snow | Biome::Taiga => SNOW,
@@ -555,6 +559,10 @@ fn cottage(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     }
     window(m, f, Vec3::new(hx, 1.45, 0.0), Vec3::X, 0.7, 0.7, WHITE, [0.55, 0.72, 0.85], None);
     window(m, f, Vec3::new(-hx, 3.3, 0.0), Vec3::NEG_X, 0.6, 0.6, WHITE, [0.55, 0.72, 0.85], None);
+    if b == Biome::Poland {
+        // Zalipie: bright flowers painted all over the white walls
+        zalipie(m, f, hx, hz, h, p.variant as usize);
+    }
     // front path stones
     for k in 0..3 {
         m.cube(f.at(0.1 * (k % 2) as f32, 0.03, -hz - 0.9 - k as f32 * 0.8), Vec3::new(0.35, 0.05, 0.3), rgb(STONE));
@@ -1985,6 +1993,13 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         Church => church(m, &f, p),
         WeddingGate => wedding_gate(m, p),
         Oak => oak(m, &f, p, style),
+        StorkNest => stork_nest(m, &f, p),
+        Shrine => shrine(m, &f, p),
+        WheatField => wheat_field(m, &f, p, style),
+        BahayKubo => bahay_kubo(m, &f, p),
+        Carabao => carabao(m, &f, p),
+        Jeepney => jeepney(m, &f, p),
+        Banana => banana(m, &f, p, style),
     }
 }
 
@@ -2030,9 +2045,272 @@ fn oak(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     sway_up(m, mk, f.pos.y, 6.5 * f.s, 6.0 * f.s, 0.35);
 }
 
+// ------------------------------------------------------------------ Polish Countryside
+
+/// Painted flowers (Zalipie style) on the walls of a cottage of half size (hx, hz), wall height h
+fn zalipie(m: &mut MeshBuilder, f: &Frame, hx: f32, hz: f32, h: f32, v: usize) {
+    let petals = [[0.92, 0.25, 0.3], [0.25, 0.45, 0.88], [0.98, 0.78, 0.2], [0.85, 0.35, 0.7], [0.98, 0.55, 0.25]];
+    let leaf = [0.28, 0.6, 0.3];
+    // (wall normal, centre offset along the wall's own right axis) pairs
+    for (n, half) in [(Vec3::NEG_Z, hx), (Vec3::Z, hx), (Vec3::X, hz), (Vec3::NEG_X, hz)] {
+        let right = Vec3::Y.cross(n).normalize();
+        let base = n * if n.x != 0.0 { hx } else { hz };
+        for k in 0..7 {
+            let u = (k as f32 / 6.0 - 0.5) * (half * 2.0 - 0.6);
+            // keep clear of the door and windows (around 1.45 m high, +-1.8 m)
+            let y = if k % 2 == 0 { 0.45 } else { h - 0.35 };
+            let c = base + n * 0.035 + right * u + Vec3::Y * y;
+            let col = petals[(k + v + (n.x * 3.0 + n.z * 5.0).abs() as usize) % 5];
+            for j in 0..5 {
+                let a = j as f32 / 5.0 * TAU;
+                let pc = c + (right * a.cos() + Vec3::Y * a.sin()) * 0.17;
+                m.blob(f.base * Mat4::from_translation(pc), Vec3::splat(0.11), 1, 5, rgb(col));
+            }
+            m.blob(f.base * Mat4::from_translation(c + n * 0.03), Vec3::splat(0.08), 1, 5, rgb([0.98, 0.9, 0.4]));
+            for sx in [-1.0f32, 1.0] {
+                m.blob(f.base * Mat4::from_translation(c + right * sx * 0.32 - Vec3::Y * 0.12), Vec3::new(0.14, 0.06, 0.05), 1, 5, rgb(leaf));
+            }
+        }
+    }
+}
+
+/// White stork on its big stick nest atop a wooden pole (variant 1: two storks)
+fn stork_nest(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let pole = 7.0;
+    m.beam(f.p(0.0, 0.0, 0.0), f.p(0.0, pole, 0.0), 0.22, rgb(WOOD_D));
+    m.cube(f.at(0.0, pole, 0.0), Vec3::new(0.6, 0.05, 0.6), rgb(WOOD));
+    // the nest: a thick ring of sticks
+    m.frustum(f.at(0.0, pole + 0.3, 0.0), 0.75, 0.95, 0.3, 10, rgb([0.55, 0.42, 0.28]), rgb([0.45, 0.34, 0.22]));
+    for k in 0..10 {
+        let a = k as f32 / 10.0 * TAU;
+        m.beam(f.p(a.cos() * 0.7, pole + 0.5, a.sin() * 0.7), f.p((a + 0.8).cos() * 1.0, pole + 0.55, (a + 0.8).sin() * 1.0), 0.05, rgb([0.48, 0.36, 0.24]));
+    }
+    let n = if p.variant % 2 == 1 { 2 } else { 1 };
+    for i in 0..n {
+        let x = if n == 2 { (i as f32 - 0.5) * 0.6 } else { 0.0 };
+        let y0 = pole + 0.6;
+        let g = sub_frame(f, Vec3::new(x, 0.0, 0.0), i as f32 * 2.4 + f.seed);
+        // long red legs, white body, black wing tips, long red bill
+        for sx in [-1.0f32, 1.0] {
+            m.beam(g.p(sx * 0.07, y0, 0.0), g.p(sx * 0.07, y0 + 0.55, 0.0), 0.035, rgb([0.92, 0.3, 0.22]));
+        }
+        m.blob(g.at(0.0, y0 + 0.85, 0.0), Vec3::new(0.22, 0.24, 0.42), 3, 8, rgb(WHITE));
+        for sx in [-1.0f32, 1.0] {
+            m.blob(g.at(sx * 0.2, y0 + 0.86, 0.15), Vec3::new(0.06, 0.16, 0.36), 2, 6, rgb([0.12, 0.11, 0.13]));
+        }
+        m.beam(g.p(0.0, y0 + 0.95, -0.3), g.p(0.0, y0 + 1.42, -0.42), 0.07, rgb(WHITE));
+        m.blob(g.at(0.0, y0 + 1.48, -0.44), Vec3::new(0.1, 0.1, 0.12), 2, 6, rgb(WHITE));
+        m.beam(g.p(0.0, y0 + 1.46, -0.52), g.p(0.0, y0 + 1.36, -0.85), 0.04, rgb([0.95, 0.35, 0.2]));
+        m.blob(g.at(-0.05, y0 + 1.5, -0.5), Vec3::splat(0.02), 1, 4, rgb(DARK));
+        m.blob(g.at(0.05, y0 + 1.5, -0.5), Vec3::splat(0.02), 1, 4, rgb(DARK));
+    }
+}
+
+/// Kapliczka: a little white wayside shrine with a roof, a cross, flowers and a candle
+fn shrine(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let roofc = [[0.3, 0.42, 0.58], [0.55, 0.32, 0.25], [0.32, 0.5, 0.38]][p.variant as usize % 3];
+    m.cube(f.at(0.0, 0.15, 0.0), Vec3::new(0.55, 0.15, 0.55), rgb(STONE));
+    m.cube(f.at(0.0, 1.0, 0.0), Vec3::new(0.38, 0.75, 0.38), rgb(WHITE));
+    // niche with a little figure
+    m.cube(f.at(0.0, 1.25, -0.36), Vec3::new(0.22, 0.3, 0.04), rgb([0.32, 0.45, 0.72]));
+    m.blob(f.at(0.0, 1.25, -0.4), Vec3::new(0.08, 0.18, 0.06), 2, 6, rgb([0.95, 0.92, 0.85]));
+    // roof
+    let (hx, y0, y1) = (0.55f32, 1.75f32, 2.3f32);
+    for sz in [-1.0f32, 1.0] {
+        let q = [f.p(-hx, y0, sz * hx), f.p(hx, y0, sz * hx), f.p(hx, y1, 0.0), f.p(-hx, y1, 0.0)];
+        let out = f.p_v(Vec3::new(0.0, 1.0, sz)) - f.p_v(Vec3::ZERO);
+        face(m, &q, out, rgb(roofc));
+    }
+    for sx in [-1.0f32, 1.0] {
+        let t = [f.p(sx * hx * 0.7, y0, -hx), f.p(sx * hx * 0.7, y0, hx), f.p(sx * hx * 0.7, y1 - 0.05, 0.0)];
+        face(m, &t, f.p_v(Vec3::new(sx, 0.0, 0.0)) - f.p_v(Vec3::ZERO), rgb(WHITE));
+    }
+    m.beam(f.p(0.0, y1, 0.0), f.p(0.0, y1 + 0.5, 0.0), 0.04, rgb([0.9, 0.75, 0.3]));
+    m.beam(f.p(-0.14, y1 + 0.36, 0.0), f.p(0.14, y1 + 0.36, 0.0), 0.04, rgb([0.9, 0.75, 0.3]));
+    // flowers and a red candle at its foot
+    for k in 0..5 {
+        let x = (k as f32 - 2.0) * 0.2;
+        m.blob(f.at(x, 0.36, -0.5), Vec3::splat(0.07), 1, 5, rgb(PASTELS[(k + 1) % 6]));
+    }
+    m.cylinder(f.at(0.32, 0.42, -0.48), 0.05, 0.1, 6, rgb([0.85, 0.2, 0.25]), rgb([0.98, 0.85, 0.4]));
+}
+
+/// Golden wheat with red poppies and blue cornflowers, ~8 x 6 m
+fn wheat_field(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
+    m.cube(f.at(0.0, 0.03, 0.0), Vec3::new(4.2, 0.05, 3.2), rgb(shade(style.ground_b, 0.92)));
+    let mk = m.mark();
+    for row in 0..7 {
+        for k in 0..16 {
+            let x = (k as f32 - 7.5) * 0.52 + (f.r(k as f32 + row as f32 * 17.0) - 0.5) * 0.25;
+            let z = (row as f32 - 3.0) * 0.9 + (f.r(k as f32 * 2.3 + row as f32) - 0.5) * 0.3;
+            let h = 0.85 + f.r(k as f32 * 1.7 + row as f32 * 3.0) * 0.25;
+            let b = Vec3::new(x, 0.0, z);
+            let gold = shade([0.93, 0.78, 0.36], 0.9 + 0.15 * f.r(k as f32 + 0.3 + row as f32));
+            m.tri(f.p_v(b - Vec3::X * 0.07), f.p_v(b + Vec3::X * 0.07), f.p_v(b + Vec3::Y * h), rgb(shade(gold, 0.85)));
+            m.blob(f.base * Mat4::from_translation(b + Vec3::Y * h), Vec3::new(0.06, 0.16, 0.06), 1, 4, rgb(gold));
+            let r = f.r(k as f32 * 5.3 + row as f32 * 7.1);
+            if r > 0.86 {
+                let c = if r > 0.95 { [0.3, 0.45, 0.92] } else { [0.92, 0.18, 0.15] };
+                m.blob(f.base * Mat4::from_translation(b + Vec3::new(0.2, h * 0.75, 0.1)), Vec3::new(0.1, 0.05, 0.1), 1, 5, rgb(c));
+            }
+        }
+    }
+    let base_y = f.pos.y;
+    m.sway_since(mk, move |q| ((q.y - base_y) / 1.0).clamp(0.0, 1.0) * 0.5);
+}
+
+// ------------------------------------------------------------------ Philippine Province
+
+/// Bahay kubo: bamboo hut on stilts, woven walls, steep nipa roof, a ladder; variant 1 is a
+/// sari-sari store (shop window with a counter and a sign)
+fn bahay_kubo(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let bamboo = [0.82, 0.72, 0.42];
+    let weave = [0.88, 0.78, 0.55];
+    let nipa = [0.62, 0.52, 0.32];
+    let (hx, hz, floor, wall) = (2.3f32, 2.0f32, 1.1f32, 2.0f32);
+    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, -1.0), (0.0, 1.0)] {
+        m.beam(f.p(sx * (hx - 0.1), 0.0, sz * (hz - 0.1)), f.p(sx * (hx - 0.1), floor, sz * (hz - 0.1)), 0.14, rgb(shade(bamboo, 0.85)));
+    }
+    m.cube(f.at(0.0, floor, 0.0), Vec3::new(hx + 0.1, 0.08, hz + 0.1), rgb(shade(bamboo, 0.9)));
+    m.cube(f.at(0.0, floor + wall * 0.5, 0.0), Vec3::new(hx, wall * 0.5, hz), rgb(weave));
+    // bamboo frame lines on the walls
+    for sz in [-1.0f32, 1.0] {
+        for k in 0..5 {
+            let x = (k as f32 / 4.0 - 0.5) * hx * 2.0;
+            m.beam(f.p(x, floor, sz * (hz + 0.03)), f.p(x, floor + wall, sz * (hz + 0.03)), 0.07, rgb(bamboo));
+        }
+        m.beam(f.p(-hx, floor + wall * 0.55, sz * (hz + 0.04)), f.p(hx, floor + wall * 0.55, sz * (hz + 0.04)), 0.06, rgb(bamboo));
+    }
+    // steep nipa roof (ridge along X) with a thick hanging fringe
+    let (y0, y1, o) = (floor + wall, floor + wall + 2.2, 0.6);
+    for sz in [-1.0f32, 1.0] {
+        let q = [f.p(-hx - o, y0 - 0.2, sz * (hz + o)), f.p(hx + o, y0 - 0.2, sz * (hz + o)), f.p(hx + o * 0.3, y1, 0.0), f.p(-hx - o * 0.3, y1, 0.0)];
+        face(m, &q, f.p_v(Vec3::new(0.0, 1.0, sz)) - f.p_v(Vec3::ZERO), rgb(nipa));
+        let d = Vec3::Y * -0.14;
+        let q2 = [q[0] + d, q[1] + d, q[2] + d, q[3] + d];
+        face(m, &q2, f.p_v(Vec3::new(0.0, -1.0, -sz)) - f.p_v(Vec3::ZERO), rgb(shade(nipa, 0.7)));
+    }
+    for sx in [-1.0f32, 1.0] {
+        let t = [f.p(sx * (hx + o * 0.3), y0 - 0.2, -hz - o), f.p(sx * (hx + o * 0.3), y0 - 0.2, hz + o), f.p(sx * (hx + o * 0.3), y1, 0.0)];
+        face(m, &t, f.p_v(Vec3::new(sx, 0.0, 0.0)) - f.p_v(Vec3::ZERO), rgb(shade(nipa, 0.9)));
+    }
+    m.beam(f.p(-hx - 0.2, y1 + 0.05, 0.0), f.p(hx + 0.2, y1 + 0.05, 0.0), 0.16, rgb(shade(nipa, 0.75)));
+    if p.variant % 2 == 1 {
+        // sari-sari store: open shop window with a counter, goods and a painted sign
+        m.cube(f.at(0.0, floor + 1.1, -hz - 0.02), Vec3::new(1.3, 0.55, 0.03), rgb([0.22, 0.18, 0.16]));
+        m.cube(f.at(0.0, floor + 0.55, -hz - 0.25), Vec3::new(1.4, 0.05, 0.25), rgb(bamboo));
+        for k in 0..7 {
+            let x = (k as f32 - 3.0) * 0.36;
+            m.cube(f.at(x, floor + 1.15, -hz - 0.06), Vec3::new(0.1, 0.14, 0.04), rgb(PASTELS[k % 6]));
+        }
+        m.cube(f.at(0.0, y0 + 0.15, -hz - 0.65), Vec3::new(1.5, 0.32, 0.05), rgb([0.98, 0.85, 0.3]));
+        block_text(m, f.p(0.0, y0 + 0.15, -hz - 0.71), f.base.transform_vector3(Vec3::NEG_X).normalize(), Vec3::Y, 0.28, "SARI-SARI", rgb([0.85, 0.2, 0.25]));
+        // banderitas along the eaves
+        for k in 0..14 {
+            let x = (k as f32 / 13.0 - 0.5) * (hx + o) * 2.0;
+            let sag = (1.0 - (k as f32 / 13.0 * 2.0 - 1.0).powi(2)) * 0.25;
+            let c = f.p(x, y0 - 0.35 - sag, -hz - o - 0.05);
+            m.tri(c + f.base.transform_vector3(Vec3::new(-0.1, 0.0, 0.0)), c + f.base.transform_vector3(Vec3::new(0.1, 0.0, 0.0)), c + f.base.transform_vector3(Vec3::new(0.0, -0.28, 0.0)), rgb(PASTELS[(k * 5) % 6]));
+        }
+    } else {
+        // window with a propped-up shutter and a bamboo ladder to the door
+        window(m, f, Vec3::new(-1.1, floor + 1.15, -hz), Vec3::NEG_Z, 0.8, 0.7, bamboo, [0.25, 0.2, 0.18], None);
+        m.cube(f.at(0.9, floor + 0.85, -hz - 0.02), Vec3::new(0.45, 0.85, 0.03), rgb([0.28, 0.22, 0.18]));
+        for sx in [-1.0f32, 1.0] {
+            m.beam(f.p(0.9 + sx * 0.3, 0.0, -hz - 0.9), f.p(0.9 + sx * 0.3, floor + 0.1, -hz - 0.05), 0.06, rgb(bamboo));
+        }
+        for k in 1..4 {
+            let t = k as f32 / 4.0;
+            m.beam(f.p(0.6, floor * t, -hz - 0.9 + 0.85 * t), f.p(1.2, floor * t, -hz - 0.9 + 0.85 * t), 0.04, rgb(bamboo));
+        }
+    }
+}
+
+/// Carabao: grey water buffalo with wide swept-back horns (variant 1: standing in mud, darker)
+fn carabao(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let hide = if p.variant % 2 == 1 { [0.32, 0.3, 0.32] } else { [0.45, 0.43, 0.45] };
+    legs(m, f, 0.32, 0.6, 0.75, shade(hide, 0.85));
+    m.bevel_box(f.at(0.0, 1.0, 0.0), Vec3::new(0.48, 0.4, 0.85), 0.22, rgb(hide));
+    let graze = p.variant % 3 == 0;
+    let (hy, hz) = if graze { (0.55, -1.0) } else { (1.1, -1.0) };
+    m.bevel_box(f.at(0.0, hy, hz), Vec3::new(0.22, 0.24, 0.3), 0.08, rgb(hide));
+    m.bevel_box(f.at(0.0, hy - 0.1, hz - 0.28), Vec3::new(0.16, 0.12, 0.08), 0.05, rgb(shade(hide, 0.7)));
+    // the great curved horns
+    for sx in [-1.0f32, 1.0] {
+        let a = f.p(sx * 0.15, hy + 0.2, hz + 0.05);
+        let b = f.p(sx * 0.6, hy + 0.3, hz + 0.25);
+        let c = f.p(sx * 0.7, hy + 0.55, hz + 0.45);
+        m.beam(a, b, 0.09, rgb([0.82, 0.78, 0.68]));
+        m.beam(b, c, 0.07, rgb([0.82, 0.78, 0.68]));
+        m.blob(f.at(sx * 0.26, hy + 0.12, hz + 0.12), Vec3::new(0.1, 0.04, 0.06), 1, 4, rgb(hide));
+    }
+    let mk = m.mark();
+    m.beam(f.p(0.0, 1.2, 0.85), f.p(0.05, 0.55, 0.95), 0.05, rgb(hide));
+    sway_up(m, mk, f.pos.y + 1.2 * f.s, -10.0, 1.0, 0.0);
+}
+
+/// Jeepney: long, chrome-bright and painted in loud colours, with a horse on the bonnet
+fn jeepney(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let paints = [[0.95, 0.3, 0.3], [0.25, 0.55, 0.92], [0.98, 0.78, 0.2], [0.3, 0.72, 0.4]];
+    let body = paints[p.variant as usize % 4];
+    let stripe = paints[(p.variant as usize + 2) % 4];
+    let chrome = [0.88, 0.89, 0.91];
+    // wheels
+    for (x, z) in [(-0.95f32, -1.7f32), (0.95, -1.7), (-0.95, 1.6), (0.95, 1.6)] {
+        m.cylinder(f.at(x, 0.42, z) * Mat4::from_rotation_z(FRAC_PI_2), 0.42, 0.16, 10, rgb(DARK), rgb(chrome));
+    }
+    // bonnet and front grille
+    m.bevel_box(f.at(0.0, 0.9, -2.35), Vec3::new(0.85, 0.32, 0.65), 0.08, rgb(body));
+    m.cube(f.at(0.0, 0.85, -3.02), Vec3::new(0.7, 0.28, 0.03), rgb(chrome));
+    for sx in [-1.0f32, 1.0] {
+        m.cylinder(f.at(sx * 0.55, 0.95, -3.06) * Mat4::from_rotation_x(FRAC_PI_2), 0.13, 0.03, 8, rgb([1.0, 0.96, 0.8]), rgb([1.0, 0.96, 0.8]));
+    }
+    // the little silver horse on the bonnet
+    m.blob(f.at(0.0, 1.32, -2.7), Vec3::new(0.06, 0.12, 0.14), 2, 5, rgb(chrome));
+    m.beam(f.p(0.0, 1.22, -2.7), f.p(0.0, 1.38, -2.85), 0.05, rgb(chrome));
+    // passenger body: long box with open windows, painted stripes and a roof rack
+    m.bevel_box(f.at(0.0, 1.05, 0.0), Vec3::new(0.95, 0.42, 1.85), 0.06, rgb(body));
+    m.cube(f.at(0.0, 0.85, 0.0), Vec3::new(0.97, 0.08, 1.87), rgb(stripe));
+    m.cube(f.at(0.0, 1.85, -0.1), Vec3::new(0.97, 0.06, 2.05), rgb(chrome));
+    for k in 0..6 {
+        let z = -1.5 + k as f32 * 0.6;
+        for sx in [-1.0f32, 1.0] {
+            m.beam(f.p(sx * 0.95, 1.45, z), f.p(sx * 0.95, 1.85, z), 0.05, rgb(chrome));
+        }
+    }
+    m.cube(f.at(0.0, 1.63, -1.82), Vec3::new(0.9, 0.2, 0.04), rgb([0.55, 0.72, 0.85]));
+    // roof with a painted name board and little flags
+    m.bevel_box(f.at(0.0, 1.95, -0.1), Vec3::new(1.0, 0.07, 2.1), 0.04, rgb(WHITE));
+    m.cube(f.at(0.0, 2.15, -2.05), Vec3::new(0.8, 0.14, 0.04), rgb(stripe));
+    block_text(m, f.p(0.0, 2.15, -2.1), f.base.transform_vector3(Vec3::NEG_X).normalize(), Vec3::Y, 0.18, "MABUHAY", rgb(WHITE));
+    for k in 0..5 {
+        let x = (k as f32 - 2.0) * 0.4;
+        m.beam(f.p(x, 2.0, 1.95), f.p(x, 2.5, 1.95), 0.03, rgb(chrome));
+        m.tri(f.p(x, 2.5, 1.95), f.p(x + 0.25, 2.42, 1.95), f.p(x, 2.32, 1.95), rgb(PASTELS[(k + p.variant as usize) % 6]));
+    }
+    m.cube(f.at(0.0, 0.55, 2.0), Vec3::new(0.7, 0.06, 0.15), rgb(chrome));
+}
+
+/// Banana plant: a short trunk and big drooping leaves (bright yellow-green)
+fn banana(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
+    m.frustum(f.at(0.0, 0.9, 0.0), 0.18, 0.12, 0.9, 6, rgb([0.5, 0.62, 0.3]), rgb([0.5, 0.62, 0.3]));
+    let leaf = mix(style.leaves[1], [0.6, 0.85, 0.3], 0.35);
+    let mk = m.mark();
+    for k in 0..6 {
+        let a = k as f32 / 6.0 * TAU + f.seed;
+        let rot = Quat::from_rotation_y(a) * Quat::from_rotation_z(-0.25 - 0.2 * (k % 2) as f32);
+        m.box_tapered(f.base * Mat4::from_translation(Vec3::new(a.cos() * 0.75, 1.85 - (k % 2) as f32 * 0.2, -a.sin() * 0.75)) * Mat4::from_quat(rot), Vec3::new(0.85, 0.03, 0.3), 0.55, rgb(shade(leaf, 0.9 + 0.06 * (k % 3) as f32)));
+    }
+    let base = f.pos.y;
+    m.sway_since(mk, move |q| ((q.y - base - 1.2) / 1.0).clamp(0.0, 1.0) * 0.5);
+}
+
 /// Village church: white walls with brick trim, red roof, a front tower with a green
 /// onion spire, flowers and ribbons around the door (-Z, toward the road)
-fn church(m: &mut MeshBuilder, f: &Frame, _p: &Prop) {
+fn church(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    if p.variant % 2 == 1 {
+        return baroque_church(m, f);
+    }
     let wall = [0.97, 0.95, 0.9];
     let brick = [0.72, 0.38, 0.3];
     let roof = [0.78, 0.36, 0.28];
@@ -2144,6 +2422,101 @@ fn church(m: &mut MeshBuilder, f: &Frame, _p: &Prop) {
     // steps
     m.cube(f.at(0.0, 0.08, dz - 0.9), Vec3::new(1.6, 0.12, 0.6), rgb(STONE));
     m.cube(f.at(0.0, 0.22, dz - 0.5), Vec3::new(1.4, 0.12, 0.4), rgb(shade(STONE, 1.05)));
+}
+
+/// Philippine baroque church (in the spirit of Paoay and Miag-ao): a broad coral-stone facade
+/// with a pediment and volutes toward the road (-Z), giant stepped buttresses along the nave,
+/// a terracotta roof and a separate stepped bell tower beside it
+fn baroque_church(m: &mut MeshBuilder, f: &Frame) {
+    let stone = [0.84, 0.76, 0.62];
+    let dark = shade(stone, 0.78);
+    let roof = [0.72, 0.38, 0.28];
+    plinth(m, f, 5.2, 7.6);
+    // nave
+    let (hx, z0, z1, h) = (4.2f32, -4.0f32, 7.0f32, 7.0f32);
+    let zc = (z0 + z1) * 0.5;
+    let hz = (z1 - z0) * 0.5;
+    m.cube(f.at(0.0, h * 0.5, zc), Vec3::new(hx, h * 0.5, hz), rgb(stone));
+    let (ey, ry, ex) = (h - 0.1, h + 2.8, hx + 0.35);
+    for sx in [-1.0f32, 1.0] {
+        let q = [f.p(sx * ex, ey, z0 + 0.2), f.p(sx * ex, ey, z1 + 0.3), f.p(0.0, ry, z1 + 0.3), f.p(0.0, ry, z0 + 0.2)];
+        face(m, &q, f.p_v(Vec3::new(sx, 1.0, 0.0)) - f.p_v(Vec3::ZERO), rgb(roof));
+        let d = Vec3::Y * -0.12;
+        face(m, &[q[0] + d, q[1] + d, q[2] + d, q[3] + d], f.p_v(Vec3::new(-sx, -1.0, 0.0)) - f.p_v(Vec3::ZERO), rgb(shade(roof, 0.7)));
+        // giant stepped buttresses (built against earthquakes)
+        for k in 0..4 {
+            let z = z0 + 1.2 + k as f32 * 2.6;
+            m.cube(f.at(sx * (hx + 0.9), 2.4, z), Vec3::new(0.9, 2.4, 0.55), rgb(dark));
+            m.cube(f.at(sx * (hx + 0.5), 5.4, z), Vec3::new(0.5, 0.8, 0.5), rgb(dark));
+            let t = [f.p(sx * (hx + 1.8), 4.8, z - 0.55), f.p(sx * (hx + 1.8), 4.8, z + 0.55), f.p(sx * hx, 6.6, z)];
+            face(m, &t, f.p_v(Vec3::new(sx, 1.0, 0.0)) - f.p_v(Vec3::ZERO), rgb(shade(dark, 0.95)));
+        }
+        for z in [-1.2f32, 2.6, 5.2] {
+            window(m, f, Vec3::new(sx * hx, 4.6, z), Vec3::new(sx, 0.0, 0.0), 0.7, 1.4, dark, [0.35, 0.3, 0.28], None);
+        }
+    }
+    m.cube(f.at(0.0, h + 0.05, z1), Vec3::new(hx, 0.1, 0.1), rgb(dark));
+    let g = [f.p(-hx, h, z1 + 0.02), f.p(hx, h, z1 + 0.02), f.p(0.0, ry - 0.1, z1 + 0.02)];
+    face(m, &g, f.p_v(Vec3::Z) - f.p_v(Vec3::ZERO), rgb(stone));
+    // the facade: wider and taller than the nave, in tiers with pilasters
+    let fz = z0 - 0.4;
+    m.cube(f.at(0.0, 4.5, fz), Vec3::new(5.0, 4.5, 0.45), rgb(stone));
+    m.cube(f.at(0.0, 10.0, fz), Vec3::new(3.4, 1.0, 0.4), rgb(stone));
+    for x in [-4.6f32, -2.0, 2.0, 4.6] {
+        m.cube(f.at(x, 4.5, fz - 0.3), Vec3::new(0.32, 4.5, 0.2), rgb(dark));
+    }
+    for y in [3.6f32, 9.0] {
+        m.cube(f.at(0.0, y, fz - 0.32), Vec3::new(5.1, 0.18, 0.28), rgb(dark));
+    }
+    // pediment with volutes and a cross
+    let pz = fz - 0.05;
+    let ped = [f.p(-3.4, 11.0, pz - 0.4), f.p(3.4, 11.0, pz - 0.4), f.p(0.0, 13.0, pz - 0.4)];
+    face(m, &ped, f.p_v(Vec3::NEG_Z) - f.p_v(Vec3::ZERO), rgb(stone));
+    for sx in [-1.0f32, 1.0] {
+        m.blob(f.at(sx * 3.6, 9.4, fz - 0.25), Vec3::new(0.55, 0.55, 0.3), 2, 8, rgb(dark));
+        m.blob(f.at(sx * 4.9, 9.1, fz - 0.2), Vec3::new(0.35, 0.35, 0.3), 2, 8, rgb(stone));
+    }
+    m.beam(f.p(0.0, 13.0, pz - 0.4), f.p(0.0, 14.2, pz - 0.4), 0.1, rgb(dark));
+    m.beam(f.p(-0.35, 13.8, pz - 0.4), f.p(0.35, 13.8, pz - 0.4), 0.1, rgb(dark));
+    // arched door, round window, niches with saints
+    m.cube(f.at(0.0, 1.6, fz - 0.47), Vec3::new(1.0, 1.6, 0.04), rgb([0.42, 0.28, 0.2]));
+    let mut arch = vec![f.p(-1.0, 3.2, fz - 0.48)];
+    for k in 0..=8 {
+        let a = PI - k as f32 / 8.0 * PI;
+        arch.push(f.p(a.cos() * 1.0, 3.2 + a.sin() * 0.8, fz - 0.48));
+    }
+    face(m, &arch, f.p_v(Vec3::NEG_Z) - f.p_v(Vec3::ZERO), rgb([0.42, 0.28, 0.2]));
+    m.cylinder(f.at(0.0, 6.6, fz - 0.47) * Mat4::from_rotation_x(FRAC_PI_2), 0.85, 0.04, 12, rgb(dark), rgb(dark));
+    m.cylinder(f.at(0.0, 6.6, fz - 0.5) * Mat4::from_rotation_x(FRAC_PI_2), 0.6, 0.04, 12, rgb([0.45, 0.6, 0.78]), rgb([0.45, 0.6, 0.78]));
+    for sx in [-1.0f32, 1.0] {
+        m.cube(f.at(sx * 3.3, 5.6, fz - 0.47), Vec3::new(0.45, 0.75, 0.04), rgb(dark));
+        m.blob(f.at(sx * 3.3, 5.6, fz - 0.55), Vec3::new(0.16, 0.42, 0.12), 2, 6, rgb([0.95, 0.92, 0.85]));
+    }
+    // flowers for the fiesta at the steps
+    for k in 0..8 {
+        let x = (k as f32 - 3.5) * 0.55;
+        m.blob(f.at(x, 0.35, fz - 1.2), Vec3::splat(0.22), 2, 6, rgb(if k % 2 == 0 { [0.36, 0.62, 0.3] } else { PASTELS[k % 6] }));
+    }
+    m.cube(f.at(0.0, 0.1, fz - 1.0), Vec3::new(2.2, 0.14, 0.6), rgb(STONE));
+    // separate bell tower (campanario), stepped, beside the church
+    let bx = 8.5;
+    let bz = 0.5;
+    let tiers = [(1.8f32, 0.0f32, 6.0f32), (1.45, 6.0, 4.0), (1.1, 10.0, 3.0)];
+    for (i, (r, y0, ht)) in tiers.iter().enumerate() {
+        m.cube(f.at(bx, y0 + ht * 0.5, bz), Vec3::new(*r, ht * 0.5, *r), rgb(if i % 2 == 0 { stone } else { shade(stone, 0.93) }));
+        m.cube(f.at(bx, y0 + ht, bz), Vec3::new(r + 0.15, 0.15, r + 0.15), rgb(dark));
+        if i > 0 {
+            for (n, c) in [(Vec3::NEG_Z, Vec3::new(bx, y0 + ht * 0.55, bz - r)), (Vec3::X, Vec3::new(bx + r, y0 + ht * 0.55, bz)), (Vec3::NEG_X, Vec3::new(bx - r, y0 + ht * 0.55, bz)), (Vec3::Z, Vec3::new(bx, y0 + ht * 0.55, bz + r))] {
+                let right = Vec3::Y.cross(n).normalize();
+                let o = c + n * 0.03;
+                let pts = [o - right * 0.4 - Vec3::Y * 0.7, o + right * 0.4 - Vec3::Y * 0.7, o + right * 0.4 + Vec3::Y * 0.6, o - right * 0.4 + Vec3::Y * 0.6];
+                face(m, &pts.map(|q| f.p_v(q)), f.p_v(n) - f.p_v(Vec3::ZERO), rgb([0.25, 0.2, 0.2]));
+            }
+        }
+    }
+    m.blob(f.at(bx, 13.4, bz), Vec3::new(0.95, 0.8, 0.95), 3, 8, rgb(roof));
+    m.beam(f.p(bx, 14.0, bz), f.p(bx, 15.0, bz), 0.08, rgb(dark));
+    m.beam(f.p(bx - 0.3, 14.65, bz), f.p(bx + 0.3, 14.65, bz), 0.08, rgb(dark));
 }
 
 /// Villager in Polish folk costume holding the wedding ribbon (variant: man / woman, colours)
@@ -2277,6 +2650,8 @@ pub fn catalogue_kinds(b: Biome) -> Vec<(PropKind, u8)> {
         Biome::Desert => &[(Cactus, 0), (Cactus, 1), (Palm, 0), (Mesa, 0), (Tumbleweed, 0), (Adobe, 0), (Cow, 2)],
         Biome::Coast => &[(Palm, 0), (Lighthouse, 0), (BeachUmbrella, 0), (BeachUmbrella, 1), (Boat, 0), (Boat, 1), (Cottage, 2), (Sheep, 0)],
         Biome::Forest => &[(TallTree, 0), (TallTree, 1), (Spruce, 0), (Spruce, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (Deer, 0)],
+        Biome::Poland => &[(Oak, 0), (StorkNest, 0), (StorkNest, 1), (Shrine, 0), (WheatField, 0), (Cottage, 0), (Cottage, 1), (Barn, 0), (Windmill, 0), (Church, 0), (WeddingGate, 0), (Cow, 0)],
+        Biome::Philippines => &[(Palm, 0), (Banana, 0), (BahayKubo, 0), (BahayKubo, 1), (Carabao, 0), (Carabao, 1), (Jeepney, 0), (Jeepney, 1), (Jeepney, 2), (Church, 1)],
         Biome::Taiga => &[(SnowSpruce, 0), (SnowSpruce, 1), (SnowPine, 0), (SnowPine, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (FrozenPond, 0), (Reindeer, 0), (Reindeer, 1), (Campfire, 1), (Campfire, 3)],
     };
     v.extend_from_slice(special);

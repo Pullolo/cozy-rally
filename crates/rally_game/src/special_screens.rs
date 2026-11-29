@@ -136,36 +136,53 @@ impl App {
         let rw = sw - rx - m;
         text_outlined("All events", rx + 4.0 * s, top + 26.0 * s, 30.0 * s, CREAM);
         let ly = top + 44.0 * s;
-        let card_h = 150.0 * s;
+        // the list fits above the fireworks card: full cards when there's room, else compact rows
+        let list_bottom = sh - m - 176.0 * s - 14.0 * s;
+        let n_ev = events.len().max(1) as f32;
+        let card_h = ((list_bottom - ly) / n_ev - 10.0 * s).min(150.0 * s);
+        let compact = card_h < 120.0 * s;
         for (j, d) in events.iter().enumerate() {
             let k = ease_out(((t - 0.12 - 0.07 * j as f32) / 0.35).clamp(0.0, 1.0));
-            let y = ly + j as f32 * (card_h + 12.0 * s) + (1.0 - k) * 30.0 * s;
-            if y + card_h > sh - m {
-                break;
-            }
+            let y = ly + j as f32 * (card_h + 10.0 * s) + (1.0 - k) * 30.0 * s;
             let (hl, act) = focus_item(&mut self.focus, rx, y, rw, card_h);
             if act {
                 pick = Some((1, j));
             }
-            soft_shadow(rx, y, rw, card_h, 18.0 * s, 0.8);
-            rounded_rect_gradient(rx, y, rw, card_h, 18.0 * s, Color::new(1.0, 0.99, 0.96, 0.97), with_alpha(CREAM, 0.97));
-            rounded_rect(rx, y, 10.0 * s, card_h, 5.0 * s, mix(PEACH, BERRY, 0.3));
+            soft_shadow(rx, y, rw, card_h, 14.0 * s, 0.8);
+            rounded_rect_gradient(rx, y, rw, card_h, 14.0 * s, Color::new(1.0, 0.99, 0.96, 0.97), with_alpha(CREAM, 0.97));
+            let accent = match d.stage.params.biome {
+                Some(rally_core::biome::Biome::Philippines) => MINT,
+                Some(rally_core::biome::Biome::Poland) => mix(PEACH, BERRY, 0.3),
+                _ => SKY,
+            };
+            rounded_rect(rx, y, 9.0 * s, card_h, 4.5 * s, accent);
             if hl > 0.01 {
-                rounded_rect_outline(rx - 3.0 * s, y - 3.0 * s, rw + 6.0 * s, card_h + 6.0 * s, 21.0 * s, 3.0 * s, Color::new(1.0, 1.0, 1.0, hl));
+                rounded_rect_outline(rx - 3.0 * s, y - 3.0 * s, rw + 6.0 * s, card_h + 6.0 * s, 17.0 * s, 3.0 * s, Color::new(1.0, 1.0, 1.0, hl));
             }
-            let px = rx + 26.0 * s;
-            text(d.name(), px, y + 38.0 * s, 26.0 * s, INK);
-            for (li, line) in wrap_lines(&d.stage.blurb, 16.0 * s, rw - 110.0 * s).iter().take(2).enumerate() {
-                text(line, px, y + 64.0 * s + li as f32 * 20.0 * s, 16.0 * s, INK_SOFT);
-            }
-            let mut cx = px;
-            for (label, col, icon) in chips_for(d).into_iter().take(2) {
-                cx += chip(cx, y + card_h - 28.0 * s, &label, 15.0 * s, col, icon) + 8.0 * s;
-            }
+            let px = rx + 24.0 * s;
             let v = stage_view(&vs, d.id());
-            draw_medal(rx + rw - 46.0 * s, y + card_h * 0.42, 20.0 * s, v.map(|v| v.medal).unwrap_or(Medal::None), 1.0);
+            let medal = v.map(|v| v.medal).unwrap_or(Medal::None);
             let best = v.and_then(|v| v.best).map(format_time).unwrap_or_else(|| "--:--".into());
-            text_right(&best, rx + rw - 22.0 * s, y + card_h - 20.0 * s, 16.0 * s, INK);
+            if compact {
+                // one row: name, where/what, medal and best
+                let fs = (card_h * 0.36).min(22.0 * s);
+                text(d.name(), px, y + card_h * 0.46, fs, INK);
+                let what = format!("{}  -  {}", d.stage.params.biome.map_or("", |b| b.style().name), chips_for(d)[0].0);
+                text(&what, px, y + card_h * 0.46 + fs * 0.95, fs * 0.7, INK_SOFT);
+                draw_medal(rx + rw - 30.0 * s, y + card_h * 0.5, (card_h * 0.28).min(16.0 * s), medal, 1.0);
+                text_right(&best, rx + rw - 54.0 * s, y + card_h * 0.5 + fs * 0.3, fs * 0.75, INK);
+            } else {
+                text(d.name(), px, y + 38.0 * s, 26.0 * s, INK);
+                for (li, line) in wrap_lines(&d.stage.blurb, 16.0 * s, rw - 110.0 * s).iter().take(2).enumerate() {
+                    text(line, px, y + 64.0 * s + li as f32 * 20.0 * s, 16.0 * s, INK_SOFT);
+                }
+                let mut cx = px;
+                for (label, col, icon) in chips_for(d).into_iter().take(2) {
+                    cx += chip(cx, y + card_h - 28.0 * s, &label, 15.0 * s, col, icon) + 8.0 * s;
+                }
+                draw_medal(rx + rw - 46.0 * s, y + card_h * 0.42, 20.0 * s, medal, 1.0);
+                text_right(&best, rx + rw - 22.0 * s, y + card_h - 20.0 * s, 16.0 * s, INK);
+            }
         }
         // ---- your fireworks message + checkpoint moments (bottom right)
         let typing_now;

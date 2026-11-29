@@ -257,6 +257,8 @@ fn biome_color(ch: &Chapter) -> Color {
         Biome::Snow => LAVENDER,
         Biome::Forest => MINT,
         Biome::Taiga => SKY,
+        Biome::Poland => BUTTER,
+        Biome::Philippines => MINT,
     }
 }
 

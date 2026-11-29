@@ -250,8 +250,8 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
         SurfaceMode::Snow => (Surface::Snow, None, 0),
         SurfaceMode::Mixed => {
             let loose = match biome {
-                Biome::Meadow | Biome::Coast => Surface::Gravel,
-                Biome::Autumn | Biome::Desert | Biome::Forest => Surface::Dirt,
+                Biome::Meadow | Biome::Coast | Biome::Poland => Surface::Gravel,
+                Biome::Autumn | Biome::Desert | Biome::Forest | Biome::Philippines => Surface::Dirt,
                 Biome::Snow | Biome::Taiga => Surface::Snow,
             };
             let changes = if open.is_some() { ((span_len / 900.0) as usize / 2 * 2).max(4) } else if len > 2200.0 { 6 } else { 4 };
@@ -331,7 +331,9 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
     let patch_surface = match biome {
         // polished ice where the sun never reaches
         Biome::Snow | Biome::Taiga => Surface::Ice,
-        Biome::Autumn | Biome::Meadow => Surface::Mud,
+        Biome::Autumn | Biome::Meadow | Biome::Poland => Surface::Mud,
+        // red earth washed onto the concrete by the rains
+        Biome::Philippines => Surface::Dirt,
         // corner-cutting dirt dragged onto the tarmac
         Biome::Forest => Surface::Dirt,
         Biome::Desert | Biome::Coast => Surface::Sand,
@@ -343,6 +345,8 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
         Biome::Coast => [0, 0, 1],
         Biome::Forest => [1, 2, 3],
         Biome::Taiga => [1, 2, 3],
+        Biome::Poland => [0, 1, 2],
+        Biome::Philippines => [0, 1, 2],
     }][0];
     let mut count = match mode {
         SurfaceMode::BiomeDefault | SurfaceMode::Mixed => full[d],

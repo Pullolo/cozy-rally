@@ -57,6 +57,10 @@ fn population(b: Biome) -> &'static [(Group, u16)] {
         Biome::Forest => &[(Group::Leaf, 60), (Group::Firefly, 10), (Group::Butterfly, 2), (Group::Sparkle, 6)],
         // light flurries off the branches and diamond dust glittering in the low sun
         Biome::Taiga => &[(Group::Snow, 170), (Group::Diamond, 110), (Group::Sparkle, 8)],
+        // summer fields: butterflies over the poppies, petals and evening fireflies
+        Biome::Poland => &[(Group::Butterfly, 14), (Group::Petal, 60), (Group::Firefly, 8), (Group::Sparkle, 10)],
+        // tropical: lots of butterflies, warm motes in the humid light
+        Biome::Philippines => &[(Group::Butterfly, 16), (Group::Mote, 40), (Group::Firefly, 10), (Group::Sparkle, 12)],
     }
 }
 

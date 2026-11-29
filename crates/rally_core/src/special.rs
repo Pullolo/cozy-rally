@@ -55,8 +55,11 @@ pub enum Dressing {
 pub enum FinishScene {
     /// The normal stage finish
     Plain,
-    /// A village church with wedding guests and bunting along the run-off
+    /// A village church with wedding guests and bunting along the run-off (a white Polish
+    /// church, or the baroque stone church in the Philippines)
     Church,
+    /// Midsummer bonfires beside the road with people round them (Noc Kupały)
+    Bonfires,
 }
 
 /// When a checkpoint moment plays
@@ -98,6 +101,8 @@ pub struct SpecialDef {
     pub gates: Vec<f32>,
     /// Stretches lined with tall oaks on both sides (fractions of the stage, from..to)
     pub avenues: Vec<(f32, f32)>,
+    /// Stretches with banderitas (fiesta flags) strung across the road (fractions, from..to)
+    pub banderitas: Vec<(f32, f32)>,
     /// Checkpoint moments: postcards of landmarks, fireworks at the finish
     pub moments: Vec<Moment>,
     /// Can be the event of the day
@@ -145,36 +150,84 @@ fn stage(id: &str, name: &str, blurb: &str, seed: u64, biome: Biome, km: f32, di
 
 /// All event races (stable ids, see module docs)
 pub fn specials() -> Vec<SpecialDef> {
-    use ConditionsSpec::Fixed;
+    use ConditionsSpec::{Fixed, Storm};
     use WeatherPreset::{Clear, Drizzle, Overcast};
-    vec![SpecialDef {
-        stage: stage(
-            "sp-church-run",
-            "Race to the Church",
-            "Get the wedding car to the church on time. Stop at the gates!",
-            2311,
-            Biome::Meadow,
-            4.0,
-            0,
-            SurfaceMode::Tarmac,
-            Fixed(Clear),
-            EventKind::TimeTrial,
-        ),
-        story: "The wedding starts at three and you're driving the wedding car: ribbons on the bonnet, tin cans rattling behind. Sunny country lanes under tall old oaks, all the way to the village church. On the way the villagers stop you at their wedding gates, as is tradition: stop and they lower the ribbon with a cheer, or drive through and it snaps (+10 s).".into(),
+    let base = |stage: StageDef, story: &str| SpecialDef {
+        story: story.into(),
         look: Look::Day,
-        dressing: Dressing::Wedding,
-        finish: FinishScene::Church,
-        gates: vec![0.36, 0.72],
-        avenues: vec![(0.04, 0.3), (0.45, 0.62), (0.8, 0.98)],
-        moments: vec![
-            Moment { at: MomentAt::Progress(0.55), show: MomentShow::Landmark { kind: PropKind::Church, caption: "The guests are waiting at the church".into() } },
-            Moment { at: MomentAt::Finish, show: MomentShow::Fireworks { words: vec!["TAK!".into(), "♥".into()] } },
-        ],
+        dressing: Dressing::None,
+        finish: FinishScene::Plain,
+        gates: Vec::new(),
+        avenues: Vec::new(),
+        banderitas: Vec::new(),
+        moments: Vec::new(),
         daily: true,
-        variations: vec![(Look::Day, Fixed(Clear)), (Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Overcast)), (Look::Golden, Fixed(Drizzle))],
-        base_id: "sp-church-run".into(),
+        variations: Vec::new(),
+        base_id: stage.id.clone(),
         day: None,
-    }]
+        stage,
+    };
+    let fireworks = |words: &[&str]| Moment { at: MomentAt::Finish, show: MomentShow::Fireworks { words: words.iter().map(|w| w.to_string()).collect() } };
+    let postcard = |at: f32, kind: PropKind, caption: &str| Moment { at: MomentAt::Progress(at), show: MomentShow::Landmark { kind, caption: caption.into() } };
+    vec![
+        SpecialDef {
+            look: Look::Day,
+            dressing: Dressing::Wedding,
+            finish: FinishScene::Church,
+            gates: vec![0.36, 0.72],
+            avenues: vec![(0.04, 0.3), (0.45, 0.62), (0.8, 0.98)],
+            moments: vec![postcard(0.55, PropKind::Church, "The guests are waiting at the church"), fireworks(&["TAK!", "♥"])],
+            variations: vec![(Look::Day, Fixed(Clear)), (Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Overcast)), (Look::Golden, Fixed(Drizzle))],
+            ..base(
+                stage("sp-church-run", "Race to the Church", "Get the wedding car to the church on time. Stop at the gates!", 2311, Biome::Poland, 4.0, 0, SurfaceMode::Tarmac, Fixed(Clear), EventKind::TimeTrial),
+                "The wedding starts at three and you're driving the wedding car: ribbons on the bonnet, tin cans rattling behind. Sunny Polish country lanes under tall old oaks, past golden wheat and storks on their nests, all the way to the village church. On the way the villagers stop you at their wedding gates, as is tradition: stop and they lower the ribbon with a cheer, or drive through and it snaps (+10 s).",
+            )
+        },
+        SpecialDef {
+            finish: FinishScene::Bonfires,
+            avenues: vec![(0.1, 0.25), (0.6, 0.75)],
+            moments: vec![fireworks(&["KOCHAM CIĘ", "♥"])],
+            variations: vec![(Look::Day, Fixed(Clear))],
+            ..base(
+                {
+                    let mut st = stage("sp-wianki", "Wianki Night", "Midsummer night: drive to the bonfires by the river.", 2417, Biome::Poland, 3.5, 0, SurfaceMode::Tarmac, Fixed(Clear), EventKind::TimeTrial);
+                    st.params.night = true;
+                    st
+                },
+                "Noc Kupały, the shortest night of the year. Fireflies over the fields, headlights on the oaks, and at the end of the road the village has lit its midsummer bonfires by the river, where the girls float their flower wreaths. Get there in time for the fireworks.",
+            )
+        },
+        SpecialDef {
+            finish: FinishScene::Church,
+            banderitas: vec![(0.05, 0.18), (0.82, 0.98)],
+            moments: vec![postcard(0.5, PropKind::Church, "The whole town is at the fiesta"), fireworks(&["MABUHAY!", "♥"])],
+            variations: vec![(Look::Day, Fixed(Clear)), (Look::Golden, Fixed(Clear))],
+            ..base(
+                stage("sp-fiesta", "Fiesta Run", "Race three rivals through town under the banderitas.", 9103, Biome::Philippines, 4.0, 1, SurfaceMode::Tarmac, Fixed(Clear), EventKind::Race { rivals: 3, skill: 0.7 }),
+                "It's the town fiesta! Banderitas over every street, jeepneys parked by the sari-sari stores, carabao watching from the paddies. Race three rivals from the barrio to the old stone church on the plaza, and win for the fireworks.",
+            )
+        },
+        SpecialDef {
+            look: Look::Golden,
+            dressing: Dressing::Wedding,
+            finish: FinishScene::Church,
+            banderitas: vec![(0.88, 0.98)],
+            avenues: Vec::new(),
+            moments: vec![postcard(0.6, PropKind::Church, "Simbahan: the church on the hill"), fireworks(&["MAHAL KITA", "♥"])],
+            variations: vec![(Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Clear))],
+            ..base(
+                stage("sp-simbahan", "Simbahan Run", "The wedding car to the old stone church, at golden hour.", 9211, Biome::Philippines, 3.5, 0, SurfaceMode::Tarmac, Fixed(Clear), EventKind::TimeTrial),
+                "A Filipino wedding at sunset: drive the wedding car through the palms and the rice terraces to the old baroque simbahan, where the guests wait on the steps with the sampaguita garlands.",
+            )
+        },
+        SpecialDef {
+            variations: vec![(Look::Day, Storm)],
+            ..base(
+                stage("sp-monsoon", "Monsoon Dash", "Get home before the monsoon breaks.", 9307, Biome::Philippines, 5.0, 1, SurfaceMode::BiomeDefault, Storm, EventKind::TimeTrial),
+                "Dark clouds over the hills: the monsoon is coming. Race home along the provincial road before the downpour turns it into a river. The rain catches you halfway, so keep it gentle on the wet concrete.",
+            )
+        },
+    ]
 }
 
 /// Day number of a unix time (days since `DAY_EPOCH_UNIX`, UTC)
@@ -418,6 +471,47 @@ pub(crate) fn dress_track(t: &mut Track, id: &str) {
         }
     }
 
+    // banderitas: strings of little flags across the road every ~25 m
+    for &(a, b) in &def.banderitas {
+        let (s0, s1) = (t.start_s + (t.finish_s - t.start_s) * a, t.start_s + (t.finish_s - t.start_s) * b);
+        let mut s = s0;
+        while s < s1 {
+            let i = ((s / crate::track::SAMPLE_SPACING).round() as usize).min(t.samples.len() - 1);
+            let smp = t.samples[i];
+            let e = smp.half_width + SHOULDER + 1.0;
+            let r = flat_right(t, i);
+            let pa = smp.pos - r * e;
+            let pb = smp.pos + r * e;
+            let pa = Vec3::new(pa.x, ground(t, pa.x, pa.z), pa.z);
+            let pb = Vec3::new(pb.x, ground(t, pb.x, pb.z), pb.z);
+            if (pa.y - pb.y).abs() < 1.2 {
+                added.push(prop(PropKind::Bunting, pa, yaw_along(r), (2.0 * e) / 10.0, 0.0, (rnd() * 6.0) as u8));
+                // a zig-zag second string for the fiesta look
+                let pc = pa + flat_fwd(t, i) * 4.0;
+                let pd = pb - flat_fwd(t, i) * 4.0;
+                let d = (pd - pc) * Vec3::new(1.0, 0.0, 1.0);
+                added.push(prop(PropKind::Bunting, Vec3::new(pc.x, ground(t, pc.x, pc.z), pc.z), yaw_along(d.normalize_or_zero()), d.length() / 10.0, 0.0, (rnd() * 6.0) as u8));
+            }
+            s += 24.0 + rnd() * 6.0;
+        }
+    }
+
+    if def.finish == FinishScene::Bonfires {
+        // midsummer bonfires on the left of the run-off, people round them, bunting
+        let fi = t.finish_index();
+        let n = t.samples.len();
+        for (k, off) in [(0usize, 18usize), (1, 34), (2, 50)] {
+            let ci = (fi + off).min(n - 6);
+            let s = t.samples[ci];
+            let side = if k % 2 == 0 { -1.0 } else { 1.0 };
+            let r = flat_right(t, ci) * side;
+            let c = s.pos + r * (s.half_width + SHOULDER + 9.0 + rnd() * 3.0);
+            let c = Vec3::new(c.x, ground(t, c.x, c.z), c.z);
+            clear.push((Vec2::new(c.x, c.z), 6.0));
+            added.push(prop(PropKind::Campfire, c, rnd() * 6.28, 1.5, 1.0, 3));
+        }
+    }
+
     if def.finish == FinishScene::Church {
         let fi = t.finish_index();
         let n = t.samples.len();
@@ -431,7 +525,8 @@ pub(crate) fn dress_track(t: &mut Track, id: &str) {
         c.y = ground(t, c.x, c.z).max(s.pos.y - 1.0).min(s.pos.y + 2.5);
         flatten_pad(t, c, 11.0, 9.0);
         clear.push((Vec2::new(c.x, c.z), 12.0));
-        added.push(prop(PropKind::Church, c, yaw_facing(r), 1.0, 7.0, 0));
+        let variant = if t.biome == Biome::Philippines { 1 } else { 0 };
+        added.push(prop(PropKind::Church, c, yaw_facing(r), 1.0, 7.0, variant));
         // a path of blossom trees from the road to the church door
         for (k, along) in [(-1.0f32, 0.0f32), (1.0, 0.0)].iter().enumerate() {
             let fw = flat_fwd(t, ci);

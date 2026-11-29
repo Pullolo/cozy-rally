@@ -1,6 +1,8 @@
 # Event races, checkpoint moments, Poland + Philippines biomes, paste in text fields
 
-**Status (2026-11-29):** Phases 0-3 are built on branch `ccr-a68fb0da-ohte1v` (paste, Event races
+**Status (2026-11-30):** Phases 0-3, 5 and 6 are built (Phase 4 later). Phase 5/6: Poland and
+Philippines biomes (plus a circuit each), Race to the Church moved to Poland, Wianki Night,
+Fiesta Run, Simbahan Run, Monsoon Dash; campfires light the night. Earlier: Phases 0-3 are built on branch `ccr-a68fb0da-ohte1v` (paste, Event races
 + Race to the Church, postcards + fireworks words, online event races; PROTOCOL_VERSION 10).
 Changes from the plan while building: the gate penalty is +10 s and the medal allowance 6 s per
 gate (a stop costs ~6 s, so stopping must be the fast line too); oak avenues were added along the

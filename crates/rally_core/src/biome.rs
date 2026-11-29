@@ -14,10 +14,16 @@ pub enum Biome {
     /// Snowy northern taiga: packed-snow roads between snowbanks, endless snow-laden spruces
     /// and pines, a low golden winter sun
     Taiga,
+    /// Polish countryside in summer: tarmac lanes between golden wheat, poppies and
+    /// cornflowers, oak and linden avenues, painted cottages, wayside shrines, storks
+    Poland,
+    /// Philippine province: lush green hills with rice terraces, coconut palms and banana
+    /// plants, bahay kubo huts, carabao, jeepneys, a baroque stone church
+    Philippines,
 }
 
 /// Random-biome picks (`seed % 5`) only draw from the first five so old seeds keep their biome.
-pub const ALL_BIOMES: [Biome; 7] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga];
+pub const ALL_BIOMES: [Biome; 9] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines];
 
 #[derive(Clone, Debug)]
 pub struct BiomeStyle {
@@ -224,6 +230,58 @@ impl Biome {
                 hill_freq: 1.0 / 260.0,
                 has_water: true,
                 tree_density: 1.0,
+            },
+            Biome::Poland => BiomeStyle {
+                name: "Polish Countryside",
+                // a clear high summer sky over golden fields
+                sky_top: [0.30, 0.56, 0.92],
+                sky_horizon: [0.82, 0.90, 0.98],
+                fog: [0.84, 0.90, 0.96],
+                fog_density: 0.0026,
+                sun_dir: [-0.5, 0.72, -0.3],
+                sun_color: [1.08, 0.98, 0.84],
+                ambient: [0.44, 0.48, 0.56],
+                ground_a: [0.44, 0.68, 0.28],
+                ground_b: [0.86, 0.74, 0.34],
+                cliff: [0.56, 0.52, 0.46],
+                road: [0.40, 0.40, 0.43],
+                road_edge: [0.90, 0.90, 0.86],
+                shoulder: [0.62, 0.62, 0.40],
+                water: [0.28, 0.55, 0.72],
+                leaves: [[0.26, 0.52, 0.22], [0.38, 0.62, 0.26], [0.30, 0.56, 0.20]],
+                trunk: [0.40, 0.30, 0.22],
+                road_surface: Surface::Asphalt,
+                offroad_surface: Surface::Grass,
+                hill_amp: 16.0,
+                hill_freq: 1.0 / 300.0,
+                has_water: true,
+                tree_density: 0.5,
+            },
+            Biome::Philippines => BiomeStyle {
+                name: "Philippine Province",
+                // warm humid light, saturated greens, a hazy tropical horizon
+                sky_top: [0.26, 0.58, 0.94],
+                sky_horizon: [0.86, 0.94, 0.96],
+                fog: [0.86, 0.93, 0.92],
+                fog_density: 0.0034,
+                sun_dir: [-0.25, 0.86, -0.3],
+                sun_color: [1.12, 1.02, 0.86],
+                ambient: [0.46, 0.52, 0.52],
+                ground_a: [0.34, 0.66, 0.24],
+                ground_b: [0.56, 0.76, 0.28],
+                cliff: [0.52, 0.46, 0.38],
+                road: [0.47, 0.47, 0.47],
+                road_edge: [0.86, 0.86, 0.82],
+                shoulder: [0.66, 0.52, 0.36],
+                water: [0.16, 0.62, 0.72],
+                leaves: [[0.22, 0.58, 0.22], [0.36, 0.70, 0.24], [0.98, 0.58, 0.32]],
+                trunk: [0.48, 0.36, 0.26],
+                road_surface: Surface::Asphalt,
+                offroad_surface: Surface::Grass,
+                hill_amp: 30.0,
+                hill_freq: 1.0 / 230.0,
+                has_water: true,
+                tree_density: 0.9,
             },
         }
     }

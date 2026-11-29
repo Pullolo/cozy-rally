@@ -50,6 +50,8 @@ pub fn circuits() -> Vec<CircuitDef> {
         def("circuit-meadow-nordring", "Wolfsthal Nordring", "Twenty kilometres of the green hell: narrow, hilly, blind brows that throw you in the air, two banked carousels and barriers right at the edge. Learn it, or it learns you.", 7501, Meadow, 3, 2),
         def("circuit-forest-gp", "Sudety Grand Prix", "A mountain GP circuit cut through tall beech and spruce woods, with a dive into the valley.", 7601, Forest, 1, 2),
         def("circuit-forest-ring", "Black Forest Ring", "Ten kilometres of forest ring: blind crests under the canopy, cambered sweepers and a long valley straight.", 7602, Forest, 2, 2),
+        def("circuit-poland-gp", "Mazury Grand Prix", "A summer GP between golden wheat and old oaks, storks watching from their nests.", 7701, Biome::Poland, 1, 1),
+        def("circuit-philippines-sprint", "Palm Bay Sprint", "A short, sunny sprint under the coconut palms, banderitas over the start.", 7801, Biome::Philippines, 0, 1),
     ]
 }
 
@@ -60,4 +62,22 @@ pub fn approx_lap_km(size: u8) -> f32 {
 
 pub fn find_circuit(id: &str) -> Option<CircuitDef> {
     circuits().into_iter().find(|c| c.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_unique_and_new_biome_circuits_generate() {
+        let all = circuits();
+        for (i, a) in all.iter().enumerate() {
+            assert!(all.iter().skip(i + 1).all(|b| b.id != a.id), "duplicate id {}", a.id);
+        }
+        for id in ["circuit-poland-gp", "circuit-philippines-sprint"] {
+            let c = find_circuit(id).unwrap();
+            let t = crate::track::Track::generate(&c.params);
+            assert!(t.length > 1000.0 && !t.props.is_empty(), "{id}");
+        }
+    }
 }

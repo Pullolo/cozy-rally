@@ -23,7 +23,9 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
   layout.rs    rally layout planner (corner complexes, exact loop closure), crests/jumps
   surfacemap.rs surface sections + organic patches with smooth transitions, road_color
   pacenotes.rs rally pace notes from the centre line (UI-agnostic, serialisable)
-  biome.rs     7 biomes: palette + surfaces + terrain character; `Biome::is_snowy()` (Snow, Taiga)
+  biome.rs     9 biomes: palette + surfaces + terrain character; `Biome::is_snowy()` (Snow, Taiga);
+               Poland (wheat, oaks, storks, shrines, Zalipie cottages) and Philippines (palms,
+               bahay kubo, carabao, jeepneys, rice terraces stepped into hillsides in track.rs)
                shares snow caps / snowfall / bright snowy nights. Taiga: plowed snowbanks are
                terrain berms beside the verge (track.rs `snowbank`), aurora on night stages
   race.rs      countdown, checkpoints, laps, placings, respawns
@@ -141,8 +143,9 @@ Online test: run `rally_server --port 27999`, then two game instances with
 `COZY_ONLINE=127.0.0.1:27999 COZY_NAME=Alice COZY_ONLINE_LEAD=2` (leader: picks a 1-lap race and
 starts once 2 are in) and `COZY_ONLINE=127.0.0.1:27999 COZY_NAME=Bob`, plus `COZY_AUTOPLAY=1`
 and separate `COZY_SETTINGS` files.
-Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for screenshots: no HUD, touch widgets or racing line), `COZY_BIOME=0..7` (0 random, 1 Meadow, 2 Autumn,
-3 Snow, 4 Desert, 5 Coast, 6 Mountain Forest, 7 Snowy Taiga), `COZY_SCREEN=title|setup|online_setup|help|race|campaign|stage_intro|stage`, `COZY_MSAA=1`,
+Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for screenshots: no HUD, touch widgets or racing line), `COZY_BIOME=0..9` (0 random, 1 Meadow, 2 Autumn,
+3 Snow, 4 Desert, 5 Coast, 6 Mountain Forest, 7 Snowy Taiga, 8 Polish Countryside, 9 Philippine Province;
+`SIM_BIOME` likewise for the sim example), `COZY_SCREEN=title|setup|online_setup|help|race|campaign|stage_intro|stage`, `COZY_MSAA=1`,
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
 `COZY_SPECTATE=1` (online results start watching the friends still racing),

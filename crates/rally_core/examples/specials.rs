@@ -33,6 +33,13 @@ fn check(d: &SpecialDef) -> Vec<String> {
         }
     }
     let oaks = track.props.iter().filter(|p| p.kind == PropKind::Oak).count();
+    let fires = track.props.iter().filter(|p| p.kind == PropKind::Campfire).count();
+    if d.finish == special::FinishScene::Bonfires && fires == 0 {
+        bad.push("no bonfires".into());
+    }
+    if d.finish == special::FinishScene::Church && !track.props.iter().any(|p| p.kind == PropKind::Church) {
+        bad.push("no church".into());
+    }
     // ---- a careful drive: stop at every gate
     let mut world = World::new(track.clone(), &[RacerSetup { car_spec: 2, controller: Controller::Local(0) }], 1);
     let mut ai = AiDriver::with_personality(Personality { skill: 0.85, aggression: 0.6, consistency: 1.0 }, RubberBand::default(), 11);
