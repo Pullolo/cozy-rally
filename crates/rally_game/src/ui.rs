@@ -872,3 +872,146 @@ pub fn keycap(label: &str, x: f32, cy: f32, size: f32) -> f32 {
     text_mid(label, x + w * 0.5, cy - 1.0 * s, size * 0.62, INK);
     w
 }
+
+// ---------------------------------------------------------------- text fields
+
+/// What a text field holds: decides how pasted text is cleaned up
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextKind {
+    Plain,
+    /// Server address: `http://host:port/` pastes as `host:port`
+    Address,
+}
+
+/// Clean clipboard text for a single-line field: the first non-empty line, trimmed, without
+/// control characters, at most `max` characters in total with what's already in the field.
+pub fn sanitize_paste(raw: &str, kind: TextKind, room: usize) -> String {
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut t: &str = line;
+    if kind == TextKind::Address {
+        for scheme in ["http://", "https://", "HTTP://", "HTTPS://"] {
+            if let Some(rest) = t.strip_prefix(scheme) {
+                t = rest;
+            }
+        }
+        t = t.trim_end_matches('/');
+    }
+    let keep = |c: &char| !c.is_control() && !(kind == TextKind::Address && c.is_whitespace());
+    t.chars().filter(keep).take(room).collect()
+}
+
+/// Paste pill shown at the right end of an active field (phones have no Ctrl+V)
+fn paste_pill_rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    let s = scale();
+    let pw = 92.0 * s;
+    Rect::new(x + w - pw - 8.0 * s, y + 7.0 * s, pw, h - 14.0 * s)
+}
+
+/// Single-line text box. Click (or Enter on it) to type; Enter / Esc / click outside to finish.
+/// While typing: Ctrl+V (Cmd+V, Shift+Insert) or the Paste pill pastes the clipboard.
+pub fn text_field(focus: &mut Focus, editing: &mut Option<u8>, which: u8, label: &str, value: &mut String, max: usize, kind: TextKind, x: f32, y: f32, w: f32, h: f32) {
+    let s = scale();
+    let id_focused = focus.peek_next() == focus.index;
+    let active = *editing == Some(which);
+    let (_, clicked) = focus_item(focus, x, y, w, h);
+    let r = Rect::new(x, y, w, h);
+    let pill = paste_pill_rect(x, y, w, h);
+    let mouse: Vec2 = mouse_position().into();
+    let clicked_outside = is_mouse_button_pressed(MouseButton::Left) && !r.contains(mouse);
+    if active {
+        // held, or pressed this frame (a quick tap can go down and up within one frame)
+        let held = |k: KeyCode| is_key_down(k) || is_key_pressed(k);
+        let ctrl = held(KeyCode::LeftControl) || held(KeyCode::RightControl) || held(KeyCode::LeftSuper) || held(KeyCode::RightSuper);
+        let shift = held(KeyCode::LeftShift) || held(KeyCode::RightShift);
+        let pill_tapped = is_mouse_button_pressed(MouseButton::Left) && pill.contains(mouse);
+        let paste = pill_tapped || (ctrl && is_key_pressed(KeyCode::V)) || (shift && is_key_pressed(KeyCode::Insert));
+        while let Some(ch) = get_char_pressed() {
+            // with Ctrl/Cmd held the letters are shortcuts, not text
+            if !ctrl && !ch.is_control() && value.chars().count() < max {
+                value.push(ch);
+            }
+        }
+        if paste {
+            if let Some(clip) = macroquad::miniquad::window::clipboard_get() {
+                let room = max.saturating_sub(value.chars().count());
+                value.push_str(&sanitize_paste(&clip, kind, room));
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            if ctrl {
+                value.clear();
+            } else {
+                value.pop();
+            }
+        }
+        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || is_key_pressed(KeyCode::Escape) || clicked_outside {
+            *editing = None;
+            set_typing(false);
+        } else if clicked && !pill_tapped {
+            // tapped again: bring the on-screen keyboard back if Back dismissed it
+            set_typing(true);
+        }
+    } else if clicked {
+        *editing = Some(which);
+        set_typing(true);
+        while get_char_pressed().is_some() {}
+    }
+    let active = *editing == Some(which);
+    let bg = if active { Color::new(1.0, 1.0, 1.0, 0.95) } else if id_focused { mix(CREAM, SKY, 0.35) } else { CREAM };
+    rounded_rect(x, y, w, h, 12.0 * s, bg);
+    rounded_rect_outline(x, y, w, h, 12.0 * s, 2.0 * s, if active { SKY } else { with_alpha(INK_SOFT, 0.35) });
+    text(label, x + 16.0 * s, mid_baseline(y + h * 0.5, 18.0 * s), 18.0 * s, INK_SOFT);
+    let vx = x + 150.0 * s;
+    let right = if active { pill.x - 10.0 * s } else { x + w - 14.0 * s };
+    let avail = (right - vx).max(20.0 * s);
+    let fs = 22.0 * s;
+    let shown = if value.is_empty() && !active {
+        (if crate::platform::MOBILE { "tap to type" } else { "click to type" }).to_string()
+    } else {
+        // long values (pasted links) show their end, where the caret is
+        let mut v: &str = value;
+        let mut cut = false;
+        while !v.is_empty() && text_size(&format!("{}{}", if cut { ".." } else { "" }, v), fs).x > avail {
+            let mut it = v.chars();
+            it.next();
+            v = it.as_str();
+            cut = true;
+        }
+        format!("{}{}", if cut { ".." } else { "" }, v)
+    };
+    text(&shown, vx, mid_baseline(y + h * 0.5, fs), fs, if value.is_empty() { INK_SOFT } else { INK });
+    if active {
+        if (get_time() * 2.0) as i64 % 2 == 0 {
+            let cw = text_size(&shown, fs).x;
+            draw_rectangle(vx + cw + 2.0 * s, y + h * 0.22, 2.0 * s, h * 0.56, INK);
+        }
+        let hover = pill.contains(mouse);
+        rounded_rect(pill.x, pill.y, pill.w, pill.h, pill.h * 0.5, if hover { mix(BUTTER, CREAM, 0.2) } else { BUTTER });
+        text_mid("Paste", pill.x + pill.w * 0.5, pill.y + pill.h * 0.5, 17.0 * s, INK);
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    #[test]
+    fn plain_keeps_first_line_trimmed() {
+        assert_eq!(sanitize_paste("  Ola K. \nsecond line", TextKind::Plain, 16), "Ola K.");
+        assert_eq!(sanitize_paste("\n\n  hi\tthere ", TextKind::Plain, 16), "hithere");
+    }
+
+    #[test]
+    fn respects_room() {
+        assert_eq!(sanitize_paste("abcdefgh", TextKind::Plain, 3), "abc");
+        assert_eq!(sanitize_paste("abc", TextKind::Plain, 0), "");
+    }
+
+    #[test]
+    fn address_strips_scheme_slash_and_spaces() {
+        assert_eq!(sanitize_paste("http://192.168.1.20:27420/", TextKind::Address, 64), "192.168.1.20:27420");
+        assert_eq!(sanitize_paste(" https://my-host.ts.net ", TextKind::Address, 64), "my-host.ts.net");
+        assert_eq!(sanitize_paste("100.64.0.7 : 27420", TextKind::Address, 64), "100.64.0.7:27420");
+        assert_eq!(sanitize_paste("", TextKind::Address, 64), "");
+    }
+}

@@ -42,6 +42,8 @@ pub struct Online {
     pub name: String,
     /// Text field being edited: 0 address, 1 name
     editing: Option<u8>,
+    /// When "Copy" last put the address on the clipboard (lobby feedback)
+    copied_at: f64,
     pub pending_start: Option<RaceStart>,
     pub race: Option<OnlineRace>,
     /// Last disconnect reason (shown on the connect screen)
@@ -61,6 +63,7 @@ impl Online {
             address,
             name: if name.is_empty() { "Racer".into() } else { name },
             editing: None,
+            copied_at: -10.0,
             pending_start: None,
             race: None,
             message: None,
@@ -333,48 +336,6 @@ fn text_mid_fit(t: &str, cx: f32, cy: f32, size: f32, w: f32, col: Color) {
     text_mid(t, cx, cy, fs, col);
 }
 
-/// Single-line text box. Click (or Enter on it) to type; Enter / Esc / click outside to finish.
-fn text_field(focus: &mut Focus, editing: &mut Option<u8>, which: u8, label: &str, value: &mut String, max: usize, x: f32, y: f32, w: f32, h: f32) {
-    let s = scale();
-    let id_focused = focus.peek_next() == focus.index;
-    let active = *editing == Some(which);
-    let (_, clicked) = focus_item(focus, x, y, w, h);
-    let r = Rect::new(x, y, w, h);
-    let clicked_outside = is_mouse_button_pressed(MouseButton::Left) && !r.contains(mouse_position().into());
-    if active {
-        while let Some(ch) = get_char_pressed() {
-            if !ch.is_control() && value.chars().count() < max {
-                value.push(ch);
-            }
-        }
-        if is_key_pressed(KeyCode::Backspace) {
-            value.pop();
-        }
-        if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) || is_key_pressed(KeyCode::Escape) || clicked_outside {
-            *editing = None;
-            set_typing(false);
-        } else if clicked {
-            // tapped again: bring the on-screen keyboard back if Back dismissed it
-            set_typing(true);
-        }
-    } else if clicked {
-        *editing = Some(which);
-        set_typing(true);
-        while get_char_pressed().is_some() {}
-    }
-    let bg = if active { Color::new(1.0, 1.0, 1.0, 0.95) } else if id_focused { mix(CREAM, SKY, 0.35) } else { CREAM };
-    rounded_rect(x, y, w, h, 12.0 * s, bg);
-    rounded_rect_outline(x, y, w, h, 12.0 * s, 2.0 * s, if active { SKY } else { with_alpha(INK_SOFT, 0.35) });
-    text(label, x + 16.0 * s, mid_baseline(y + h * 0.5, 18.0 * s), 18.0 * s, INK_SOFT);
-    let vx = x + 150.0 * s;
-    let shown = if value.is_empty() && !active { (if crate::platform::MOBILE { "tap to type" } else { "click to type" }).to_string() } else { value.clone() };
-    text(&shown, vx, mid_baseline(y + h * 0.5, 22.0 * s), 22.0 * s, if value.is_empty() { INK_SOFT } else { INK });
-    if active && (get_time() * 2.0) as i64 % 2 == 0 {
-        let cw = text_size(value, 22.0 * s).x;
-        draw_rectangle(vx + cw + 2.0 * s, y + h * 0.22, 2.0 * s, h * 0.56, INK);
-    }
-}
-
 impl Online {
     /// The Online screen: connect form, or the lobby once connected
     pub fn screen(&mut self, focus: &mut Focus, car: &mut usize, paint: &mut usize, allowed_cars: &[usize]) -> LobbyAction {
@@ -417,9 +378,9 @@ impl Online {
         focus.begin(4);
         let mut fy = y + 118.0 * s;
         let mut ed = self.editing;
-        text_field(focus, &mut ed, 0, "Server", &mut self.address, 64, ix, fy, iw, rh);
+        text_field(focus, &mut ed, 0, "Server", &mut self.address, 64, TextKind::Address, ix, fy, iw, rh);
         fy += rh + 12.0 * s;
-        text_field(focus, &mut ed, 1, "Your name", &mut self.name, 16, ix, fy, iw, rh);
+        text_field(focus, &mut ed, 1, "Your name", &mut self.name, 16, TextKind::Plain, ix, fy, iw, rh);
         self.editing = ed;
         fy += rh + 18.0 * s;
         text_mid("You'll pick your car in the lobby, once you know the race.", cx, fy + 10.0 * s, 17.0 * s, INK_SOFT);
@@ -457,7 +418,23 @@ impl Online {
         let c = self.client.as_ref().unwrap();
         let leader = c.is_leader();
         text_mid(&c.server_name, cx, y + 46.0 * s, 34.0 * s, INK);
-        text_mid(&format!("{}  -  {} / {} racers  -  ping {:.0} ms", c.address, c.players.len(), MAX_PLAYERS, c.rtt_ms), cx, y + 80.0 * s, 16.0 * s, INK_SOFT);
+        let info = format!("{}  -  {} / {} racers  -  ping {:.0} ms", c.address, c.players.len(), MAX_PLAYERS, c.rtt_ms);
+        text_mid(&info, cx, y + 80.0 * s, 16.0 * s, INK_SOFT);
+        // copy the address to send it to friends (pointer only, keeps the menu's focus order)
+        {
+            let iw2 = text_size(&info, 16.0 * s).x;
+            let (pw, ph) = (64.0 * s, 24.0 * s);
+            let px = (cx + iw2 * 0.5 + 12.0 * s).min(ix + iw - pw);
+            let r = Rect::new(px, y + 80.0 * s - ph * 0.5, pw, ph);
+            let hover = r.contains(mouse_position().into());
+            if hover && is_mouse_button_pressed(MouseButton::Left) {
+                macroquad::miniquad::window::clipboard_set(&c.address);
+                self.copied_at = get_time();
+            }
+            let fresh = get_time() - self.copied_at < 1.5;
+            rounded_rect(r.x, r.y, r.w, r.h, ph * 0.5, if fresh { MINT } else if hover { mix(BUTTER, CREAM, 0.2) } else { BUTTER });
+            text_mid(if fresh { "Copied" } else { "Copy" }, r.x + r.w * 0.5, r.y + r.h * 0.5, 14.0 * s, INK);
+        }
         // player list
         let mut py = y + 100.0 * s;
         let row = 44.0 * s;
