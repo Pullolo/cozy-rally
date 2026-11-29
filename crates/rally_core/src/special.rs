@@ -23,10 +23,12 @@ pub const DAILY_PREFIX: &str = "daily-";
 /// (01:00 in Poland in winter, 08:00 in the Philippines) so friends in different time zones
 /// always share the same event.
 pub const DAY_EPOCH_UNIX: u64 = 1_767_225_600;
-/// Seconds a wedding gate stop is worth in the medal times (the reference AI drives through)
-pub const GATE_ALLOWANCE: f32 = 4.0;
-/// Time added for driving through a wedding gate without stopping
-pub const GATE_PENALTY: f32 = 3.0;
+/// Seconds a wedding gate stop is worth in the medal times (the reference AI drives through;
+/// a brisk stop and go costs ~5-7 s)
+pub const GATE_ALLOWANCE: f32 = 6.0;
+/// Time added for driving through a wedding gate without stopping: more than a stop costs,
+/// so stopping is always the fast line too
+pub const GATE_PENALTY: f32 = 10.0;
 /// Below this speed (m/s) inside a gate's zone the villagers lower the ribbon
 pub const GATE_STOP_SPEED: f32 = 2.5;
 /// The stop zone: from this far before the ribbon (m) ...
@@ -61,6 +63,8 @@ pub enum FinishScene {
 pub struct SpecialDef {
     /// The race itself (id, name, blurb, params with `special` set, cars, kind)
     pub stage: StageDef,
+    /// The longer story on the Event races screen (the stage blurb is the one-liner)
+    pub story: String,
     pub look: Look,
     pub dressing: Dressing,
     pub finish: FinishScene,
@@ -119,7 +123,7 @@ pub fn specials() -> Vec<SpecialDef> {
         stage: stage(
             "sp-church-run",
             "Race to the Church",
-            "The wedding starts at three and you're driving the wedding car. Sunny country lanes under tall oaks, and the village will stop you at its wedding gates: stop, or the ribbon snaps (+3 s).",
+            "Get the wedding car to the church on time. Stop at the gates!",
             2311,
             Biome::Meadow,
             4.0,
@@ -128,6 +132,7 @@ pub fn specials() -> Vec<SpecialDef> {
             Fixed(Clear),
             EventKind::TimeTrial,
         ),
+        story: "The wedding starts at three and you're driving the wedding car: ribbons on the bonnet, tin cans rattling behind. Sunny country lanes under tall old oaks, all the way to the village church. On the way the villagers stop you at their wedding gates, as is tradition: stop and they lower the ribbon with a cheer, or drive through and it snaps (+10 s).".into(),
         look: Look::Day,
         dressing: Dressing::Wedding,
         finish: FinishScene::Church,
@@ -481,17 +486,20 @@ pub struct GateRun {
     pub state: Vec<GateState>,
     /// Seconds added to the finish time
     pub penalty: f32,
+    /// Arc length at the previous update (gates crossed between updates still count)
+    last_s: Option<f32>,
 }
 
 impl GateRun {
     pub fn new(t: &Track) -> GateRun {
         let gates: Vec<f32> = gate_positions(t).into_iter().map(|(s, _)| s).collect();
-        GateRun { state: vec![GateState::Closed; gates.len()], gates, penalty: 0.0 }
+        GateRun { state: vec![GateState::Closed; gates.len()], gates, penalty: 0.0, last_s: None }
     }
 
     pub fn reset(&mut self) {
         self.state.iter_mut().for_each(|s| *s = GateState::Closed);
         self.penalty = 0.0;
+        self.last_s = None;
     }
 
     /// Next closed gate ahead of `s` and its distance (HUD hint)
@@ -499,23 +507,28 @@ impl GateRun {
         self.gates.iter().enumerate().find(|(k, g)| self.state[*k] == GateState::Closed && **g + 1.0 >= s).map(|(k, g)| (k, *g - s))
     }
 
-    /// Advance with the car at arc length `s` driving at `speed` m/s
-    pub fn update(&mut self, s: f32, speed: f32) -> Option<GateEvent> {
+    /// Advance with the car at arc length `s` driving at `speed` m/s. Returns every gate
+    /// resolved since the last update (a frame hitch can cross more than one).
+    pub fn update(&mut self, s: f32, speed: f32) -> Vec<GateEvent> {
+        let prev = self.last_s.unwrap_or(s);
+        self.last_s = Some(s);
+        let mut out = Vec::new();
         for (k, &g) in self.gates.iter().enumerate() {
             if self.state[k] != GateState::Closed {
                 continue;
             }
-            if s > g - GATE_ZONE_BEFORE && s < g + 0.5 && speed < GATE_STOP_SPEED {
+            let line = g + 0.5;
+            if s > g - GATE_ZONE_BEFORE && s < line && speed < GATE_STOP_SPEED {
                 self.state[k] = GateState::Open;
-                return Some(GateEvent::Opened(k));
-            }
-            if s > g + 0.5 && s < g + 30.0 {
+                out.push(GateEvent::Opened(k));
+            } else if prev <= line && s > line && s - prev < 400.0 {
+                // crossed the ribbon without stopping (a reset jumping far is no crossing)
                 self.state[k] = GateState::Snapped;
                 self.penalty += GATE_PENALTY;
-                return Some(GateEvent::Rude(k));
+                out.push(GateEvent::Rude(k));
             }
         }
-        None
+        out
     }
 }
 
@@ -552,16 +565,25 @@ mod tests {
 
     #[test]
     fn gate_run_stop_or_snap() {
-        let mut g = GateRun { gates: vec![100.0, 300.0], state: vec![GateState::Closed; 2], penalty: 0.0 };
-        assert_eq!(g.update(50.0, 1.0), None); // stopped, but not at a gate
-        assert_eq!(g.update(90.0, 20.0), None);
-        assert_eq!(g.update(95.0, 1.5), Some(GateEvent::Opened(0)));
-        assert_eq!(g.update(101.0, 20.0), None); // already open
-        assert_eq!(g.update(301.0, 25.0), Some(GateEvent::Rude(1)));
+        let mut g = GateRun { gates: vec![100.0, 300.0], state: vec![GateState::Closed; 2], penalty: 0.0, last_s: None };
+        assert!(g.update(50.0, 1.0).is_empty()); // stopped, but not at a gate
+        assert!(g.update(90.0, 20.0).is_empty());
+        assert_eq!(g.update(95.0, 1.5), vec![GateEvent::Opened(0)]);
+        assert!(g.update(101.0, 20.0).is_empty()); // already open
+        assert!(g.update(299.0, 25.0).is_empty());
+        assert_eq!(g.update(301.0, 25.0), vec![GateEvent::Rude(1)]);
         assert_eq!(g.penalty, GATE_PENALTY);
-        assert_eq!(g.update(320.0, 0.0), None);
+        assert!(g.update(320.0, 0.0).is_empty());
         g.reset();
         assert_eq!(g.state, vec![GateState::Closed; 2]);
+        assert_eq!(g.penalty, 0.0);
+        // a frame hitch over both gates resolves both
+        assert!(g.update(10.0, 30.0).is_empty());
+        assert_eq!(g.update(350.0, 30.0), vec![GateEvent::Rude(0), GateEvent::Rude(1)]);
+        assert_eq!(g.penalty, 2.0 * GATE_PENALTY);
+        // a reset back behind a snapped gate does not snap it again
+        assert!(g.update(80.0, 0.0).is_empty());
+        assert!(g.update(120.0, 20.0).is_empty());
     }
 
     #[test]

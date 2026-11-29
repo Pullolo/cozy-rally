@@ -48,6 +48,22 @@ impl SpecialRun {
     }
 }
 
+/// Results line about the wedding gates ("Stopped at both gates" / "1 ribbon snapped (+3 s)")
+pub fn gate_summary(sess: &RaceSession, car: usize) -> Option<String> {
+    let run = sess.special.as_ref()?.runs.get(car)?;
+    let n = run.gates.len();
+    if n == 0 {
+        return None;
+    }
+    let snapped = run.state.iter().filter(|s| **s == GateState::Snapped).count();
+    Some(match snapped {
+        0 if n == 2 => "Stopped at both wedding gates".to_string(),
+        0 => format!("Stopped at all {n} wedding gates"),
+        1 => format!("1 ribbon snapped  (+{:.0} s)", run.penalty),
+        k => format!("{k} ribbons snapped  (+{:.0} s)", run.penalty),
+    })
+}
+
 /// Seconds added to a car's finish time by the event (0 on normal tracks)
 pub fn penalty(sess: &RaceSession, car: usize) -> f32 {
     sess.special.as_ref().map_or(0.0, |s| s.penalty(car))
@@ -69,27 +85,28 @@ pub fn frame(sess: &mut RaceSession) {
         if racer.finished {
             continue;
         }
-        let ev = sp.runs[ci].update(racer.s, car.vel.length());
-        let Some(ev) = ev else { continue };
-        let (k, state) = match ev {
-            GateEvent::Opened(k) => (k, GateState::Open),
-            GateEvent::Rude(k) => (k, GateState::Snapped),
-        };
-        sp.anims[ci][k] = RibbonAnim { state, since: now };
-        if !local.contains(&ci) {
-            continue;
-        }
-        let gate = sp.gates[k].1;
-        let right = gate_axis(&gate);
-        match ev {
-            GateEvent::Opened(_) => {
-                sess.fx.gate_cheer(gate.pos, right, 5.0 * gate.scale);
-                crate::audio::split_chime(true);
-                sp.toast = Some(("The villagers cheer! Drive on".into(), true, get_time() + 2.4));
+        let evs = sp.runs[ci].update(racer.s, car.vel.length());
+        for ev in evs {
+            let (k, state) = match ev {
+                GateEvent::Opened(k) => (k, GateState::Open),
+                GateEvent::Rude(k) => (k, GateState::Snapped),
+            };
+            sp.anims[ci][k] = RibbonAnim { state, since: now };
+            if !local.contains(&ci) {
+                continue;
             }
-            GateEvent::Rude(_) => {
-                crate::audio::split_chime(false);
-                sp.toast = Some((format!("Rude! The ribbon snapped  +{:.0} s", special::GATE_PENALTY), false, get_time() + 2.6));
+            let gate = sp.gates[k].1;
+            let right = gate_axis(&gate);
+            match ev {
+                GateEvent::Opened(_) => {
+                    sess.fx.gate_cheer(gate.pos, right, 5.0 * gate.scale);
+                    crate::audio::split_chime(true);
+                    sp.toast = Some(("The villagers cheer! Drive on".into(), true, get_time() + 2.4));
+                }
+                GateEvent::Rude(_) => {
+                    crate::audio::split_chime(false);
+                    sp.toast = Some((format!("Rude! The ribbon snapped  +{:.0} s", special::GATE_PENALTY), false, get_time() + 2.6));
+                }
             }
         }
     }

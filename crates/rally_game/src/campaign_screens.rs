@@ -42,6 +42,8 @@ pub struct CampState {
     pub lb_tab: usize,
     pub lb_filter: usize,
     pub lb_from: Screen,
+    /// Campaign season to return to after the Event races
+    last_kind: CampaignKind,
 }
 
 impl CampState {
@@ -64,6 +66,27 @@ impl CampState {
             lb_tab: std::env::var("COZY_LB_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(1),
             lb_filter: 0,
             lb_from: Screen::Campaign,
+            last_kind: CampaignKind::Rally,
+        }
+    }
+
+    /// Screen a stage run returns to: the campaign, or Event races for specials
+    pub fn home(&self) -> Screen {
+        if self.kind == CampaignKind::Event { Screen::Specials } else { Screen::Campaign }
+    }
+
+    /// Opening Event races: specials use the campaign machinery as `CampaignKind::Event`
+    pub fn enter_events(&mut self) {
+        if self.kind != CampaignKind::Event {
+            self.last_kind = self.kind;
+            self.set_kind(CampaignKind::Event);
+        }
+    }
+
+    /// Opening the campaign: back to the season shown last (not the Event races)
+    pub fn leave_events(&mut self) {
+        if self.kind == CampaignKind::Event {
+            self.set_kind(self.last_kind);
         }
     }
 
@@ -244,7 +267,7 @@ fn padlock(cx: f32, cy: f32, r: f32, color: Color) {
 }
 
 /// Info chip: rounded pill with optional icon. Returns width.
-fn chip(x: f32, cy: f32, label: &str, size: f32, bg: Color, icon: Option<WxKind>) -> f32 {
+pub(crate) fn chip(x: f32, cy: f32, label: &str, size: f32, bg: Color, icon: Option<WxKind>) -> f32 {
     let s = scale();
     let tw = text_size(label, size).x;
     let iw = if icon.is_some() { size * 1.3 } else { 0.0 };
@@ -258,7 +281,7 @@ fn chip(x: f32, cy: f32, label: &str, size: f32, bg: Color, icon: Option<WxKind>
     w
 }
 
-fn km(def: &StageDef) -> String {
+pub(crate) fn km(def: &StageDef) -> String {
     if def.laps > 1 {
         format!("{} laps  -  {:.1} km", def.laps, stage_length_m(def) / 1000.0)
     } else {
@@ -624,7 +647,7 @@ impl App {
         self.menu_backdrop();
         screen_wash(Color::new(1.0, 0.96, 0.9, 0.35), Color::new(1.0, 0.94, 0.88, 0.5));
         let Some(def) = self.camp.selected() else {
-            self.switch_now(Screen::Campaign);
+            self.switch_now(self.camp.home());
             return;
         };
         self.camp.request_intro_track(&def);
@@ -647,7 +670,7 @@ impl App {
         let px = lx + 26.0 * s;
         let chs = chapters();
         let ch = &chs[self.camp.chapter];
-        let what = if def.params.discipline == rally_core::track::Discipline::Circuit { "Event" } else { "Stage" };
+        let what = if self.camp.kind == CampaignKind::Event || def.params.discipline == rally_core::track::Discipline::Circuit { "Event" } else { "Stage" };
         text(&format!("{}  -  {what} {}", ch.name, self.camp.stage + 1), px, m + 34.0 * s, 17.0 * s, INK_SOFT);
         text(&def.name, px, m + 76.0 * s, 42.0 * s, INK);
         text(&def.blurb, px, m + 104.0 * s, 17.0 * s, INK_SOFT);
@@ -760,7 +783,7 @@ impl App {
             if self.focus.back {
                 audio::ui_sound(audio::UiSound::Back);
             }
-            self.goto(Screen::Campaign);
+            self.goto(self.camp.home());
         }
     }
 
@@ -771,7 +794,7 @@ impl App {
         let car = sess.players[0].car;
         // campaign_mode::frame recorded the run on the Finish event (progress, board, ghost)
         let Some(r) = crate::campaign_mode::last_result() else {
-            self.goto(Screen::Campaign);
+            self.goto(self.camp.home());
             return;
         };
         let medal_times = stage_view(&views(), &def.id).and_then(|v| v.medal_times);
@@ -785,7 +808,7 @@ impl App {
 
     pub(crate) fn stage_results(&mut self) {
         let Some(sess) = self.session.as_mut() else {
-            self.switch_now(Screen::Campaign);
+            self.switch_now(self.camp.home());
             return;
         };
         let dt = get_frame_time().min(0.05);
@@ -820,7 +843,9 @@ impl App {
         panel(lx, m, lw, lh);
         let cx = lx + lw * 0.5;
         text_mid(&def.name, cx, m + 40.0 * s, 26.0 * s, INK_SOFT);
-        let done = if def.is_race() { format!("Finished P{place} of {field}") } else if def.laps > 1 { "Laps complete".to_string() } else { "Stage complete".to_string() };
+        // event races: how the wedding gates went, instead of "Stage complete"
+        let gate_note = self.session.as_ref().and_then(|ss| ss.players.first().and_then(|p| crate::special_mode::gate_summary(ss, p.car)));
+        let done = if def.is_race() { format!("Finished P{place} of {field}") } else if let Some(g) = gate_note { g } else if def.laps > 1 { "Laps complete".to_string() } else { "Stage complete".to_string() };
         text_mid(&done, cx, m + 74.0 * s, 20.0 * s, INK_SOFT);
         let tp = pop((t - 0.2) * 1.2);
         text_sticker_centered(&format_time(res.time), cx, m + 140.0 * s, (64.0 * s * tp).max(1.0), BUTTER, 1.0);
@@ -916,10 +941,11 @@ impl App {
         let bw = (sw - 2.0 * m - 3.0 * 14.0 * s) / 4.0;
         self.focus.begin(4);
         let retry = button(&mut self.focus, "Retry", m, by, bw, bh, PEACH);
-        let next_label = if def.params.discipline == rally_core::track::Discipline::Circuit { "Next event" } else { "Next stage" };
+        let events = self.camp.kind == CampaignKind::Event;
+        let next_label = if events || def.params.discipline == rally_core::track::Discipline::Circuit { "Next event" } else { "Next stage" };
         let next_st = button(&mut self.focus, next_label, m + bw + 14.0 * s, by, bw, bh, MINT);
         let lb = button(&mut self.focus, "Leaderboard", m + 2.0 * (bw + 14.0 * s), by, bw, bh, SKY);
-        let camp = button_back(&mut self.focus, "Campaign", m + 3.0 * (bw + 14.0 * s), by, bw, bh, BUTTER);
+        let camp = button_back(&mut self.focus, if events { "Event races" } else { "Campaign" }, m + 3.0 * (bw + 14.0 * s), by, bw, bh, BUTTER);
         if retry && self.camp.begin() {
             self.start_race();
         } else if next_st {
@@ -934,13 +960,13 @@ impl App {
                 self.camp.stage = st;
                 self.goto(Screen::StageIntro);
             } else {
-                self.goto(Screen::Campaign);
+                self.goto(self.camp.home());
             }
         } else if lb {
             self.camp.lb_from = Screen::StageIntro;
             self.goto(Screen::Leaderboard);
         } else if camp || self.focus.back {
-            self.goto(Screen::Campaign);
+            self.goto(self.camp.home());
         }
     }
 

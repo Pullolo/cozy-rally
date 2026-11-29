@@ -95,6 +95,13 @@ pub fn time_of_day(track: &Track) -> TimeOfDay {
         Some("golden") => return TimeOfDay::Golden,
         _ => {}
     }
+    // event races pick their own light (the event of the day varies it)
+    if let Some(sp) = rally_core::special::of_params(&track.params) {
+        return match sp.look {
+            rally_core::special::Look::Golden => TimeOfDay::Golden,
+            rally_core::special::Look::Day => TimeOfDay::Day,
+        };
+    }
     // autumn is already a warm late-afternoon palette
     if track.biome != Biome::Autumn && hash2(track.params.seed as i32, 913, 77) < 0.33 { TimeOfDay::Golden } else { TimeOfDay::Day }
 }

@@ -873,6 +873,25 @@ pub fn keycap(label: &str, x: f32, cy: f32, size: f32) -> f32 {
     w
 }
 
+/// Greedy word wrap of `t` at `size` into lines no wider than `max_w`
+pub fn wrap_lines(t: &str, size: f32, max_w: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for w in t.split_whitespace() {
+        let cand = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if !cur.is_empty() && text_size(&cand, size).x > max_w {
+            lines.push(std::mem::take(&mut cur));
+            cur = w.to_string();
+        } else {
+            cur = cand;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
 // ---------------------------------------------------------------- text fields
 
 /// What a text field holds: decides how pasted text is cleaned up

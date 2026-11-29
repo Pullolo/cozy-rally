@@ -24,6 +24,7 @@ mod weather_view;
 mod render;
 mod settings;
 mod special_mode;
+mod special_screens;
 mod spectate;
 mod ui;
 
@@ -79,11 +80,13 @@ enum Screen {
     StageResults,
     Leaderboard,
     Online,
+    /// Event races: the event of the day + the specials (special_screens.rs)
+    Specials,
 }
 
 impl Screen {
     fn is_menu(self) -> bool {
-        matches!(self, Screen::Title | Screen::Setup | Screen::Help | Screen::Settings | Screen::Campaign | Screen::StageIntro | Screen::Leaderboard | Screen::Online)
+        matches!(self, Screen::Title | Screen::Setup | Screen::Help | Screen::Settings | Screen::Campaign | Screen::StageIntro | Screen::Leaderboard | Screen::Online | Screen::Specials)
     }
 }
 
@@ -443,7 +446,7 @@ impl App {
             settings::save();
         }
         // Settings/Help can be opened over a paused race: only the title/setup end a race
-        if matches!(s, Screen::Title | Screen::Setup | Screen::Campaign | Screen::StageIntro | Screen::Leaderboard | Screen::Online) {
+        if matches!(s, Screen::Title | Screen::Setup | Screen::Campaign | Screen::StageIntro | Screen::Leaderboard | Screen::Online | Screen::Specials) {
             // leaving an online race for a menu: tell the server
             self.online.leave_race();
             self.end_session();
@@ -765,10 +768,11 @@ impl App {
         draw_logo(x, logo_y, 100.0 * s, t, self.screen_t);
         
         let bw = 330.0 * s;
-        let all: [(&str, Color); 7] = [("Campaign", BUTTER), ("Quick race", PEACH), ("Split-screen", SKY), ("Online", BERRY), ("Settings", LAVENDER), ("How to play", MINT), ("Quit", CREAM)];
+        // (id, label, colour) in menu order; ids are what `chosen` matches on
+        let all: [(usize, &str, Color); 8] = [(0, "Campaign", BUTTER), (7, "Event races", mix(PEACH, BERRY, 0.35)), (1, "Quick race", PEACH), (2, "Split-screen", SKY), (3, "Online", BERRY), (4, "Settings", LAVENDER), (5, "How to play", MINT), (6, "Quit", CREAM)];
         // phones: no split-screen (one screen, one touch layout) and no Quit (Android apps
-        // are left with Home / Back); ids stay those of `all`
-        let items: Vec<(usize, &str, Color)> = all.iter().enumerate().filter(|(i, _)| !(platform::MOBILE && (*i == 2 || *i == 6))).map(|(i, (l, c))| (i, *l, *c)).collect();
+        // are left with Home / Back)
+        let items: Vec<(usize, &str, Color)> = all.iter().filter(|(i, _, _)| !(platform::MOBILE && (*i == 2 || *i == 6))).copied().collect();
         let items_n = items.len() as f32;
         let mut y = (sh * 0.38).max(logo_y + 84.0 * s);
         // fit the column between the tagline and the footer hint (short / tall windows):
@@ -795,7 +799,14 @@ impl App {
             y += bh + gap;
         }
         match chosen {
-            Some(0) => self.goto(Screen::Campaign),
+            Some(0) => {
+                self.camp.leave_events();
+                self.goto(Screen::Campaign);
+            }
+            Some(7) => {
+                self.camp.enter_events();
+                self.goto(Screen::Specials);
+            }
             Some(1) => {
                 self.setup.split = false;
                 self.goto(Screen::Setup);
@@ -1779,7 +1790,7 @@ impl App {
             self.switch_now(Screen::Settings);
         }
         if quit {
-            self.goto(if online { Screen::Online } else if self.camp.active.is_some() { Screen::Campaign } else { Screen::Title });
+            self.goto(if online { Screen::Online } else if self.camp.active.is_some() { self.camp.home() } else { Screen::Title });
         }
     }
 
@@ -2260,6 +2271,10 @@ async fn main() {
             "settings" => Screen::Settings,
             "race" | "loading" => Screen::Loading,
             "campaign" => Screen::Campaign,
+            "specials" | "events" => {
+                app.camp.enter_events();
+                Screen::Specials
+            }
             "stage_intro" => Screen::StageIntro,
             "leaderboard" => Screen::Leaderboard,
             "stage" | "stage_results" => {
@@ -2324,6 +2339,7 @@ async fn main() {
             Screen::Race => app.race(),
             Screen::Results => app.results(),
             Screen::Campaign => app.campaign_screen(),
+            Screen::Specials => app.specials_screen(),
             Screen::StageIntro => app.stage_intro(),
             Screen::StageResults => app.stage_results(),
             Screen::Leaderboard => app.leaderboard_screen(),
