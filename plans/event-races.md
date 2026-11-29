@@ -55,8 +55,8 @@ Changes:
     phones: tapping it pastes, with the same code on every platform.
 - `fn sanitize_paste(raw: &str, max: usize) -> String` (pure, unit-tested): keep the first
   line, trim, drop control characters, cut to `max` characters.
-- Server field only: also strip `http://` / `https://` and a trailing `/`. This means
-  `rally://`-free addresses like `192.168.1.20:27420` paste cleanly from chat apps.
+- Server field only: also strip `http://` / `https://` and a trailing `/`. A link like
+  `http://192.168.1.20:27420/` pasted from a chat app becomes `192.168.1.20:27420`.
 - Small extra: in the lobby, a **Copy address** button for the host (`clipboard_set`) so it
   can be sent to friends.
 
