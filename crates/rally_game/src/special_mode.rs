@@ -178,7 +178,12 @@ fn moments(sess: &mut RaceSession) {
                     continue; // postcards only
                 }
                 let mut words = words.clone();
-                let msg = crate::dotfont::sanitize(&crate::settings::load_message(), 28);
+                // online: the leader's message for everyone; solo: your own
+                let msg = match sess.config.online.as_ref() {
+                    Some(o) => o.message.clone().unwrap_or_default(),
+                    None => crate::settings::load_message(),
+                };
+                let msg = crate::dotfont::sanitize(&msg, 28);
                 if !msg.is_empty() {
                     if words.is_empty() {
                         words.push(msg);

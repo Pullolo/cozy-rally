@@ -45,7 +45,8 @@ tools\release.ps1                                         # all artifacts -> dis
 1. `cargo build --release -p rally_game`: only the existing dead-code warnings.
 2. `cargo test --release --workspace` passes. Examples (`showroom`) compile too: new struct
    fields must be added there.
-3. The `sim` example reports `DNF 0 NaN 0`.
+3. The `sim` example reports `DNF 0 NaN 0`, and `cargo run --release -p rally_core --example
+   specials` reports `0 failed` (event races: set pieces, gates, a careful drive).
 4. Android: `tools\android-deploy.ps1` builds. The link uses `--no-undefined`, so a missing
    native symbol fails the build here instead of crashing on launch. On the phone, the logcat
    shows no `PANIC`/`FATAL` and the `perf:` line (every 5 s) holds ~60 fps on Low.

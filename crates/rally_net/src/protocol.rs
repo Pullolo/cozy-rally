@@ -16,8 +16,8 @@ use rally_core::track::TrackParams;
 use serde::{Deserialize, Serialize};
 
 /// Bump whenever a message layout changes; mismatching clients are refused with a clear reason.
-/// 9: TrackParams::special (event races)
-pub const PROTOCOL_VERSION: u32 = 9;
+/// 9: TrackParams::special (event races); 10: RaceSettings::message
+pub const PROTOCOL_VERSION: u32 = 10;
 pub const DEFAULT_PORT: u16 = 27420;
 pub const MAX_PLAYERS: usize = 4;
 /// Snapshot send rate per client
@@ -54,6 +54,9 @@ pub struct RaceSettings {
     pub assists: Option<u8>,
     /// Everyone drives this car id (paint stays free); None = free choice
     pub same_car: Option<u8>,
+    /// Event races: the leader's fireworks message, written in the sky at the finish for
+    /// everyone (None = each player's own, else the event's word)
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

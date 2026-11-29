@@ -52,7 +52,9 @@ fn full_race_flow() {
         }
         (lead.unwrap(), others)
     };
-    let settings = RaceSettings { track: rally_core::track::TrackParams::default(), laps: 2, contact: false, assists: Some(3), same_car: Some(1) };
+    // an event race with the leader's fireworks message: both travel to every client intact
+    let event = rally_core::special::resolve("sp-church-run").unwrap().stage.params;
+    let settings = RaceSettings { track: event, laps: 2, contact: false, assists: Some(3), same_car: Some(1), message: Some("Kocham cię ♥".into()) };
     // non-leaders can't start or change settings
     let mut others = others;
     others[0].send(&ClientMsg::SetSettings(settings.clone()));

@@ -32,12 +32,20 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
   weather.rs   Weather (+ standing `water`, black `ice`), presets (Downpour / ThickFog / BlackIce),
                StageConditions: position keys (rally stages) or a race-TIME timeline
                (ConditionsSpec::Timeline, circuits; World sets the clock each tick), aquaplane_grip
-  campaign.rs  CampaignKind Rally / Circuit, EventKind TimeTrial / Race (medals by place),
+  campaign.rs  CampaignKind Rally / Circuit / Event, EventKind TimeTrial / Race (medals by place),
                rally stages (rally cars only) + circuit_campaign() (circuit cars)
+  special.rs   event races ("specials", UI: Event races): SpecialDef = a campaign StageDef +
+               look, car dressing, set pieces (church, wedding gates, oak avenues) and
+               checkpoint moments (landmark postcards, finish fireworks). TrackParams::special
+               names the event; Track::generate calls `dress_track`, so every client builds the
+               same track. Event of the day `daily-<n>` (day changes 00:00 UTC). GateRun: stop at
+               a wedding gate or +GATE_PENALTY s. Ids are stable (progress/medals key on them).
   examples/    sim.rs (AI races, stats), dyno.rs (physics characterisation), trace.rs,
                stagesim.rs (stats per track difficulty), pacenotes.rs, surfaces.rs, trackstats.rs,
                drifttest.rs (initiate / hold / exit a drift per car and assist level),
-               circuit_season.rs (drives every circuit campaign event headless)
+               circuit_season.rs (drives every circuit campaign event headless),
+               specials.rs (every event race + today's: set pieces, a careful AI that stops at
+               the gates, DNF/NaN, reference run)
 
 Drift model (vehicle.rs): human drivers get the same slide physics at every assist level. The
 released wheel points straight ahead (no automatic countersteer: the player dials in opposite
@@ -81,6 +89,14 @@ crates/rally_game/   macroquad app
                    picks the race in the Setup screen in its online mode (`setup_for_online`:
                    rules column, big map, "Set race"); RaceSettings carries the rules (contact,
                    forced assists, same car) that `take_config` applies on every client
+  special_screens.rs Event races screen: event of the day card, all events, your fireworks
+                   message (event_message.txt) and the Moments option; picks open the stage intro
+                   as CampaignKind::Event (campaign_mode runs specials like campaign stages)
+  special_mode.rs  event races at run time: wedding gates (ribbon drawn live, penalty in the
+                   time, also online), car dressing (models/dressing.rs: ribbons, JUST MARRIED
+                   sign, tin cans), landmark postcards (an inset viewport in draw_3d) and the
+                   finish show (fireworks.rs words written by fireworks, dotfont.rs 5x7 dot font
+                   with Polish letters); the results screens watch the show over the church
   spectate.rs      online, after you finish: results show live standings and "Watch the race" puts
                    player 1's chase camera on a friend still racing (RaceSession::spectate /
                    view_car: camera, weather, lamps and engine sound follow the watched car)
@@ -130,6 +146,10 @@ Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for s
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
 `COZY_SPECTATE=1` (online results start watching the friends still racing),
+`COZY_SCREEN=specials` (Event races), `COZY_CAMPAIGN_STAGE=sp-church-run` (+ `COZY_SCREEN=stage`) runs
+an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|gate<k>` (frame a set piece),
+`COZY_DISCIPLINE=event` (with `COZY_SCREEN=online_setup`), `COZY_ONLINE_EVENT=<n>` + `COZY_ONLINE_MSG=<text>`
+(the `COZY_ONLINE_LEAD` leader sets an event race; 0 = today's),
 `COZY_CAMPAIGN=circuit` (campaign screen on the circuit season), `COZY_CAMPAIGN_STAGE=<event id>`,
 `COZY_UNLOCK_ALL=1`, `COZY_WEATHER_CLOCK=<s>` (start time-based weather that far in, e.g. a mid-race
 downpour), `COZY_WEATHER=...|downpour|thickfog|blackice`.

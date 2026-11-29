@@ -1,5 +1,13 @@
 # Event races, checkpoint moments, Poland + Philippines biomes, paste in text fields
 
+**Status (2026-11-29):** Phases 0-3 are built on branch `ccr-a68fb0da-ohte1v` (paste, Event races
++ Race to the Church, postcards + fireworks words, online event races; PROTOCOL_VERSION 10).
+Changes from the plan while building: the gate penalty is +10 s and the medal allowance 6 s per
+gate (a stop costs ~6 s, so stopping must be the fast line too); oak avenues were added along the
+church run; mid-race cutaways wait for an untimed event (Phase 4), timed events use postcards; the
+UI font (Fredoka) lacks ą ć ę ń ś ź ż and ♥ (the fireworks' own dot font has them), a follow-up.
+Not yet checked: the APK build and the phone (needs the Windows/WSL setup).
+
 Implementation plan, written 2026-11-29 against `main` at v0.6.0 (e49e1a8). Nothing here is
 built yet. Phases are ordered so each one ships on its own and leaves `main` releasable.
 

@@ -127,13 +127,18 @@ struct Setup {
     online_assists: usize,
     /// Online race: everyone drives this car (None = free choice)
     online_car: Option<usize>,
+    /// Online event race (discipline 2): 0 = today's event, i = specials()[i - 1]
+    event: usize,
+    /// Online event race: the leader's fireworks message for everyone (and its field state)
+    event_msg: String,
+    event_msg_edit: Option<u8>,
 }
 
 const DIFFICULTY: [(&str, f32); 3] = [("Chill", 0.35), ("Normal", 0.7), ("Spicy", 1.0)];
 const ASSISTS: [(&str, f32); 4] = [("Cozy", 1.3), ("Normal", 1.0), ("Sport", 0.55), ("Sim", 0.0)];
 const LENGTHS: [&str; 3] = ["Short", "Medium", "Long"];
 const CIRCUIT_SIZES: [&str; 4] = ["Sprint", "Grand Prix", "Ring", "Nordring"];
-const DISCIPLINES: [&str; 2] = ["Rally", "Circuit"];
+const DISCIPLINES: [&str; 3] = ["Rally", "Circuit", "Event"];
 /// Sensible lap counts per circuit size
 const CIRCUIT_LAPS: [u32; 4] = [5, 3, 1, 1];
 const SURFACES: [&str; 5] = ["Biome default", "Gravel", "Tarmac", "Snow", "Mixed"];
@@ -179,6 +184,23 @@ impl Setup {
         self.discipline == 1
     }
 
+    /// Online event race (the leader's third discipline)
+    fn is_event(&self) -> bool {
+        self.discipline == 2
+    }
+
+    /// Event races the online leader can pick: today's event first, then every special
+    fn event_choices() -> Vec<rally_core::special::SpecialDef> {
+        let mut v = vec![rally_core::special::daily(rally_core::special::today())];
+        v.extend(rally_core::special::specials());
+        v
+    }
+
+    fn event_def(&self) -> rally_core::special::SpecialDef {
+        let all = Self::event_choices();
+        all[self.event.min(all.len() - 1)].clone()
+    }
+
     /// Named circuit selected in the picker (None = random)
     fn named_circuit(&self) -> Option<rally_core::circuits::CircuitDef> {
         if self.circuit == 0 {
@@ -212,7 +234,7 @@ impl Setup {
 
     /// Rally stage from A to B (instead of a loop raced over laps)
     fn is_stage(&self) -> bool {
-        !self.is_circuit() && self.route == 1
+        self.is_event() || !self.is_circuit() && self.route == 1
     }
 
     /// Laps actually raced: a stage is one run from A to B
@@ -226,11 +248,15 @@ impl Setup {
 
     fn track_params(&self) -> TrackParams {
         let mut p = self.track_params_base();
-        p.night |= self.night;
+        p.night |= self.night && !self.is_event();
         p
     }
 
     fn track_params_base(&self) -> TrackParams {
+        if self.is_event() {
+            // the event decides its road, weather and light
+            return self.event_def().stage.params;
+        }
         let weather = WEATHERS[self.weather.min(WEATHERS.len() - 1)].1;
         if self.is_circuit() {
             let mut p = match self.named_circuit() {
@@ -267,6 +293,7 @@ impl Setup {
             contact,
             assists: self.online_assists.checked_sub(1).map(|i| i as u8),
             same_car: self.online_car.filter(|c| self.allowed_cars().contains(c)).map(|c| c as u8),
+            message: if self.is_event() { Some(crate::dotfont::sanitize(&self.event_msg, crate::special_screens::MESSAGE_MAX)).filter(|m| !m.is_empty()) } else { None },
         }
     }
 
@@ -942,14 +969,20 @@ impl App {
             "Solo race"
         };
         text(title, x + 26.0 * s, y + 50.0 * s, 38.0 * s, INK);
+        if !online && self.setup.is_event() {
+            // event races have their own screen in solo play
+            self.setup.discipline = 0;
+        }
         let circuit = self.setup.is_circuit();
+        let event = self.setup.is_event();
         let named = self.setup.named_circuit();
         let stage = self.setup.is_stage();
-        // track column: Discipline + (rally: 6 rows | random circuit: 5 rows | named circuit: 1 row)
-        let track_rows = 1 + if circuit { if named.is_some() { 1 } else { 5 } } else { 6 };
+        // track column: Discipline + (rally: 6 rows | random circuit: 5 rows | named circuit: 1 row | event: 2 rows)
+        let track_rows = 1 + if event { 2 } else if circuit { if named.is_some() { 1 } else { 5 } } else { 6 };
         // race column: [Mode] [Laps] (online: Collisions, Assists, Car | solo: [Opponents, AI mood], Assists) Time, Weather
         let laps_row = if stage { 0 } else { 1 };
-        let race_rows = if online { laps_row + 3 + 2 } else { 1 + laps_row + if tt { 0 } else { 2 } + 1 + 2 };
+        // (events set their own time and weather)
+        let race_rows = if online { laps_row + 3 + if event { 0 } else { 2 } } else { 1 + laps_row + if tt { 0 } else { 2 } + 1 + 2 };
         let rows = car_rows * 2 + race_rows + track_rows + 2;
         self.focus.begin(rows);
         let gap = 22.0 * s;
@@ -1048,13 +1081,17 @@ impl App {
             }
             ay += step;
         }
-        let d = selector(&mut self.focus, "Time", if self.setup.night { "Night" } else { "Day" }, ax, ay, cw, rh, LAVENDER);
-        if d != 0 {
-            self.setup.night = !self.setup.night;
+        if !event {
+            let d = selector(&mut self.focus, "Time", if self.setup.night { "Night" } else { "Day" }, ax, ay, cw, rh, LAVENDER);
+            if d != 0 {
+                self.setup.night = !self.setup.night;
+            }
+            ay += step;
+            let d = selector(&mut self.focus, "Weather", WEATHERS[self.setup.weather.min(WEATHERS.len() - 1)].0, ax, ay, cw, rh, SKY);
+            self.setup.weather = wrap(self.setup.weather.min(WEATHERS.len() - 1), d, WEATHERS.len());
+        } else {
+            ay -= step;
         }
-        ay += step;
-        let d = selector(&mut self.focus, "Weather", WEATHERS[self.setup.weather.min(WEATHERS.len() - 1)].0, ax, ay, cw, rh, SKY);
-        self.setup.weather = wrap(self.setup.weather.min(WEATHERS.len() - 1), d, WEATHERS.len());
         if online {
             // how the online flow goes on from here
             let hints = [
@@ -1071,15 +1108,34 @@ impl App {
         let mut by = top;
         section("Track", bx, by);
         by += head_h;
-        let d = selector(&mut self.focus, "Discipline", DISCIPLINES[self.setup.discipline.min(1)], bx, by, cw, rh, SKY);
+        // online: Rally / Circuit / Event; solo: Rally / Circuit (events have their own screen)
+        let n_disc = if online { 3 } else { 2 };
+        let d = selector(&mut self.focus, "Discipline", DISCIPLINES[self.setup.discipline.min(n_disc - 1)], bx, by, cw, rh, SKY);
         if d != 0 {
-            self.setup.discipline = 1 - self.setup.discipline.min(1);
+            self.setup.discipline = wrap(self.setup.discipline.min(n_disc - 1), d, n_disc);
             self.setup.fix_cars();
             self.setup.laps = if self.setup.is_circuit() { CIRCUIT_LAPS[self.setup.circuit_size_now()] } else { 3 };
             return;
         }
         by += step;
-        if circuit {
+        if event {
+            let all = Setup::event_choices();
+            let cur = self.setup.event.min(all.len() - 1);
+            let label = if cur == 0 { format!("Today: {}", all[0].name()) } else { all[cur].name().to_string() };
+            let d = selector(&mut self.focus, "Event", &label, bx, by, cw, rh, PEACH);
+            if d != 0 {
+                self.setup.event = wrap(cur, d, all.len());
+                return;
+            }
+            by += step;
+            let mut ed = self.setup.event_msg_edit;
+            text_field(&mut self.focus, &mut ed, 0, "Fireworks", &mut self.setup.event_msg, crate::special_screens::MESSAGE_MAX, TextKind::Plain, bx, by, cw, rh);
+            if self.setup.event_msg_edit.is_some() && ed.is_none() {
+                self.setup.event_msg = crate::dotfont::sanitize(&self.setup.event_msg, crate::special_screens::MESSAGE_MAX);
+            }
+            self.setup.event_msg_edit = ed;
+            by += step;
+        } else if circuit {
             let circuits = rally_core::circuits::circuits();
             let name = named.as_ref().map(|c| c.name.replace("Grand Prix", "GP").replace("International", "Int'l")).unwrap_or_else(|| "Random".into());
             let d = selector(&mut self.focus, "Circuit", &name, bx, by, cw, rh, SKY);
@@ -1172,6 +1228,10 @@ impl App {
             };
             let laps = self.setup.laps_now();
             let (title, line, blurb) = match (circuit, &named) {
+                _ if event => {
+                    let d = self.setup.event_def();
+                    (d.name().to_string(), format!("Event race  -  {:.1} km  -  {}", d.stage.distance_km(), opp), Some(d.stage.blurb.clone()))
+                }
                 (true, Some(c)) => (c.name.clone(), format!("{} - {} laps - {}", CIRCUIT_SIZES[c.params.length_class.min(3) as usize], laps, opp), Some(c.blurb.clone())),
                 (true, None) => ("A brand-new circuit".to_string(), format!("{} - {} laps - {}", CIRCUIT_SIZES[self.setup.circuit_size.min(3)], laps, opp), None),
                 _ => {
@@ -1205,7 +1265,7 @@ impl App {
         let btn_y = y + h - button_h - 22.0 * s;
         let back = button_back(&mut self.focus, "Back", ax, btn_y, cw, button_h, CREAM);
         let go = button(&mut self.focus, if online { "Set race" } else { "Start!" }, bx, btn_y, cw, button_h, PEACH);
-        if back || self.focus.back {
+        if back || (self.focus.back && self.setup.event_msg_edit.is_none()) {
             if self.focus.back {
                 audio::ui_sound(audio::UiSound::Back);
             }
@@ -1217,7 +1277,7 @@ impl App {
             let su = &self.setup;
             let (a, dsc, c, cs, car, circ, route, slen, wx) = (su.assists, su.discipline, su.circuit, su.circuit_size, su.cars[0], su.is_circuit(), su.route, su.stage_len, su.weather);
             settings::update(|st| {
-                st.discipline = dsc;
+                st.discipline = dsc.min(1);
                 st.circuit = c;
                 st.circuit_size = cs;
                 st.rally_route = route;
@@ -1252,7 +1312,7 @@ impl App {
             if pw >= 180.0 * s {
                 let px = px0 + (1.0 - appear) * 60.0 * s;
                 panel(px, y, pw, h);
-                let what = if circuit { "Circuit map" } else if stage { "Stage map" } else { "Track map" };
+                let what = if event { "Event map" } else if circuit { "Circuit map" } else if stage { "Stage map" } else { "Track map" };
                 text(what, px + 22.0 * s, y + 34.0 * s, 18.0 * s, INK_SOFT);
                 let prof_h = 60.0 * s;
                 let map_h = h - prof_h - 110.0 * s;
@@ -1811,6 +1871,10 @@ impl App {
             sess.cam_override = None;
         } else {
             self.results_cine.update(sess, dt);
+            // event races: watch the fireworks over the church while they last
+            if let Some(cam) = crate::special_mode::results_camera(sess) {
+                sess.cam_override = Some(cam);
+            }
         }
         let horizon = sess.scene.sky_horizon;
         clear_background(Color::new(horizon[0], horizon[1], horizon[2], 1.0));
@@ -2170,7 +2234,7 @@ async fn main() {
     let mut app = App {
         gpu: Gpu::new(),
         screen: Screen::Title,
-        setup: Setup { split: hooks.split, cars: [2, 1], paints: [0, 1], biome: 0, length: 1, seed: random_seed(), laps: 3, opponents: 3, difficulty: 1, assists: st.assists.min(ASSISTS.len() - 1), surface_mode: 0, track_difficulty: 1, mode: 0, discipline: st.discipline.min(1), circuit: st.circuit.min(rally_core::circuits::circuits().len()), circuit_size: st.circuit_size.min(3), night: false, route: st.rally_route.min(1), stage_len: st.stage_len.min(STAGE_KM.len() - 1), weather: st.weather.min(WEATHERS.len() - 1), online_assists: 0, online_car: None },
+        setup: Setup { split: hooks.split, cars: [2, 1], paints: [0, 1], biome: 0, length: 1, seed: random_seed(), laps: 3, opponents: 3, difficulty: 1, assists: st.assists.min(ASSISTS.len() - 1), surface_mode: 0, track_difficulty: 1, mode: 0, discipline: st.discipline.min(1), circuit: st.circuit.min(rally_core::circuits::circuits().len()), circuit_size: st.circuit_size.min(3), night: false, route: st.rally_route.min(1), stage_len: st.stage_len.min(STAGE_KM.len() - 1), weather: st.weather.min(WEATHERS.len() - 1), online_assists: 0, online_car: None, event: 0, event_msg: settings::load_message(), event_msg_edit: None },
         session: None,
         hud: None,
         focus: Focus::default(),
@@ -2208,6 +2272,10 @@ async fn main() {
     if std::env::var("COZY_DISCIPLINE").is_ok_and(|v| v.eq_ignore_ascii_case("circuit")) {
         app.setup.discipline = 1;
         app.setup.circuit = 0;
+    }
+    // COZY_DISCIPLINE=event: the online leader's setup on an event race (with COZY_SCREEN=online_setup)
+    if std::env::var("COZY_DISCIPLINE").is_ok_and(|v| v.eq_ignore_ascii_case("event")) {
+        app.setup.discipline = 2;
     }
     if let Ok(id) = std::env::var("COZY_CIRCUIT") {
         if let Some(i) = rally_core::circuits::circuits().iter().position(|c| c.id == id) {
@@ -2314,6 +2382,13 @@ async fn main() {
                 if std::env::var("COZY_ONLINE_RULES").is_ok() {
                     app.setup.online_assists = 4;
                     app.setup.online_car = Some(app.setup.cars[0]);
+                }
+                // COZY_ONLINE_EVENT=<n>: an event race (0 = today's event, i = specials()[i - 1]),
+                // COZY_ONLINE_MSG=<text>: the leader's fireworks message
+                if let Some(e) = std::env::var("COZY_ONLINE_EVENT").ok().and_then(|v| v.parse().ok()) {
+                    app.setup.discipline = 2;
+                    app.setup.event = e;
+                    app.setup.event_msg = std::env::var("COZY_ONLINE_MSG").unwrap_or_default();
                 }
                 let mut rs = app.setup.online_settings(false);
                 rs.laps = 1;

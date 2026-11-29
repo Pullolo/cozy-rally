@@ -21,6 +21,8 @@ pub struct OnlineGrid {
     pub contact: bool,
     /// The leader fixed one assist level for everyone (can't be changed mid-race)
     pub assists_fixed: bool,
+    /// Event races: the leader's fireworks message for everyone
+    pub message: Option<String>,
 }
 
 pub struct OnlineRace {
@@ -159,7 +161,7 @@ impl Online {
             ai_skill: 0.7,
             assist_level,
             mode: crate::gameplay::GameMode::Race,
-            online: Some(OnlineGrid { entries: grid, my_id, contact: s.settings.contact, assists_fixed: s.settings.assists.is_some() }),
+            online: Some(OnlineGrid { entries: grid, my_id, contact: s.settings.contact, assists_fixed: s.settings.assists.is_some(), message: s.settings.message.clone() }),
         })
     }
 
@@ -261,6 +263,8 @@ impl Online {
         if racer.finished && !r.sent_finish {
             if let Some(t) = racer.finish_time {
                 r.sent_finish = true;
+                // event races: snapped wedding ribbons count in the official time
+                let t = t + crate::special_mode::penalty(sess, me);
                 out.push(ClientMsg::Finished { race_id: r.race_id, time: t });
             }
         }
@@ -308,6 +312,15 @@ pub fn race_summary(s: &RaceSettings) -> (String, String) {
         (_, LayoutKind::PointToPoint { length_m }) => format!("Rally stage A to B, {:.0} km", length_m / 1000.0),
         _ => format!("Rally loop, {} lap{}", s.laps, if s.laps == 1 { "" } else { "s" }),
     };
+    // event races: the event's name says it all (its road, weather and light are fixed)
+    if let Some(ev) = rally_core::special::of_params(t) {
+        let mut track = format!("Event race: {}  -  {:.1} km", ev.name(), ev.stage.distance_km());
+        if let Some(m) = &s.message {
+            track += &format!("  -  fireworks: \"{m}\"");
+        }
+        let rules = vec![if s.contact { "Contact on".to_string() } else { "Ghost cars".to_string() }, s.assists.and_then(|a| crate::ASSISTS.get(a as usize)).map_or("own assists".to_string(), |a| format!("everyone on {} assists", a.0))];
+        return (track, rules.join("  -  "));
+    }
     let biome = t.biome.map_or("surprise scenery".to_string(), |b| b.style().name.to_string());
     let weather = crate::WEATHERS.iter().find(|w| w.1 == t.conditions).map_or("", |w| w.0);
     let mut track = format!("{kind}  -  {biome}");
