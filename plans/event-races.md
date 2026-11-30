@@ -1,6 +1,8 @@
 # Event races, checkpoint moments, Poland + Philippines biomes, paste in text fields
 
-**Status (2026-11-30):** Phases 0-3, 5 and 6 are built (Phase 4 later). Phase 5/6: Poland and
+**Status (2026-11-30):** all phases (0-6) are built and released as 0.7.0. Phase 4: Into the
+Sunset (Coast, sunset look, EventKind::Together with medals by share of the drive within 30 m,
+AI partner on your car at full skill, sky cutaway, finish orbit). Phase 5/6: Poland and
 Philippines biomes (plus a circuit each), Race to the Church moved to Poland, Wianki Night,
 Fiesta Run, Simbahan Run, Monsoon Dash; campfires light the night. Earlier: Phases 0-3 are built on branch `ccr-a68fb0da-ohte1v` (paste, Event races
 + Race to the Church, postcards + fireworks words, online event races; PROTOCOL_VERSION 10).

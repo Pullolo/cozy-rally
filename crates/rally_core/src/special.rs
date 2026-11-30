@@ -40,6 +40,8 @@ pub enum Look {
     Day,
     /// Golden hour: low warm sun, long shadows
     Golden,
+    /// Sunset: the sun touching the horizon, a pink-violet sky
+    Sunset,
 }
 
 /// Decoration on the player's car (any car)
@@ -60,6 +62,8 @@ pub enum FinishScene {
     Church,
     /// Midsummer bonfires beside the road with people round them (Noc Kupały)
     Bonfires,
+    /// A viewpoint past the finish: a picnic on the grass, flowers, blossom trees
+    Viewpoint,
 }
 
 /// When a checkpoint moment plays
@@ -80,7 +84,41 @@ pub enum MomentShow {
     /// Fireworks writing words in the sky (one after another) over the finish set piece.
     /// The player's own message (Event races screen) replaces the first word.
     Fireworks { words: Vec<String> },
+    /// The camera leaves the road for a few seconds to look at the sky (the sunset): untimed
+    /// events only, solo (the world holds still meanwhile); a caption on letterbox bars
+    Sky { caption: String },
 }
+
+/// Two cars this close (m) count as driving together
+pub const TOGETHER_RADIUS: f32 = 30.0;
+
+/// Drive-together events: the AI partner's input, given its own (`inp`) and how far it is
+/// ahead of the player along the road (`gap`, m): it eases off and waits, staying ~7 m ahead
+pub fn partner_input(mut inp: crate::input::CarInput, gap: f32) -> crate::input::CarInput {
+    if gap > 7.0 {
+        let k = ((gap - 7.0) / 16.0).clamp(0.0, 1.0);
+        inp.throttle *= 1.0 - k;
+        if gap > 20.0 {
+            inp.brake = inp.brake.max(((gap - 20.0) / 15.0).clamp(0.15, 0.8));
+        }
+    }
+    inp
+}
+
+/// Medal for driving together `share` (0..1) of the way
+pub fn together_medal(share: f32) -> crate::campaign::Medal {
+    use crate::campaign::Medal;
+    match share {
+        s if s >= 0.9 => Medal::Platinum,
+        s if s >= 0.75 => Medal::Gold,
+        s if s >= 0.55 => Medal::Silver,
+        s if s >= 0.35 => Medal::Bronze,
+        _ => Medal::None,
+    }
+}
+
+/// What each medal needs in a drive-together event, (medal, share)
+pub const TOGETHER_TARGETS: [(crate::campaign::Medal, f32); 4] = [(crate::campaign::Medal::Platinum, 0.9), (crate::campaign::Medal::Gold, 0.75), (crate::campaign::Medal::Silver, 0.55), (crate::campaign::Medal::Bronze, 0.35)];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moment {
@@ -218,6 +256,17 @@ pub fn specials() -> Vec<SpecialDef> {
             ..base(
                 stage("sp-simbahan", "Simbahan Run", "The wedding car to the old stone church, at golden hour.", 9211, Biome::Philippines, 3.5, 0, SurfaceMode::Tarmac, Fixed(Clear), EventKind::TimeTrial),
                 "A Filipino wedding at sunset: drive the wedding car through the palms and the rice terraces to the old baroque simbahan, where the guests wait on the steps with the sampaguita garlands.",
+            )
+        },
+        SpecialDef {
+            look: Look::Sunset,
+            finish: FinishScene::Viewpoint,
+            avenues: Vec::new(),
+            moments: vec![Moment { at: MomentAt::Progress(0.5), show: MomentShow::Sky { caption: "The sun is going down".into() } }],
+            variations: vec![(Look::Sunset, Fixed(Clear)), (Look::Golden, Fixed(Clear))],
+            ..base(
+                stage("sp-sunset", "Into the Sunset", "Drive off into the sunset, side by side.", 3417, Biome::Coast, 4.0, 0, SurfaceMode::Tarmac, Fixed(Clear), EventKind::Together),
+                "No clock tonight. The sun is setting over the sea and the clifftop road is all yours: drive it together. The longer you stay close, the more hearts float between your cars, and the brighter your medal. Alone? A friend drives beside you and keeps your pace. At the end of the road, a picnic at the viewpoint.",
             )
         },
         SpecialDef {
@@ -493,6 +542,30 @@ pub(crate) fn dress_track(t: &mut Track, id: &str) {
                 added.push(prop(PropKind::Bunting, Vec3::new(pc.x, ground(t, pc.x, pc.z), pc.z), yaw_along(d.normalize_or_zero()), d.length() / 10.0, 0.0, (rnd() * 6.0) as u8));
             }
             s += 24.0 + rnd() * 6.0;
+        }
+    }
+
+    if def.finish == FinishScene::Viewpoint {
+        // a picnic on the grass past the finish, flowers and blossom trees round it
+        let fi = t.finish_index();
+        let n = t.samples.len();
+        let ci = (fi + 30).min(n - 8);
+        let s = t.samples[ci];
+        let r = flat_right(t, ci) * -1.0;
+        let c = s.pos + r * (s.half_width + SHOULDER + 8.0);
+        let c = Vec3::new(c.x, ground(t, c.x, c.z), c.z);
+        flatten_pad(t, c, 6.0, 6.0);
+        clear.push((Vec2::new(c.x, c.z), 8.0));
+        added.push(prop(PropKind::Picnic, c, yaw_facing(r), 1.0, 0.0, 1));
+        for k in 0..6 {
+            let a = k as f32 / 6.0 * std::f32::consts::TAU + 0.4;
+            let q = c + Vec3::new(a.cos(), 0.0, a.sin()) * (5.0 + rnd() * 2.0);
+            let q = Vec3::new(q.x, ground(t, q.x, q.z), q.z);
+            if k % 3 == 0 {
+                added.push(prop(PropKind::Blossom, q, rnd() * 6.28, 0.9 + rnd() * 0.3, 0.5, k as u8));
+            } else {
+                added.push(prop(PropKind::Flowers, q, rnd() * 6.28, 1.0 + rnd() * 0.4, 0.0, k as u8));
+            }
         }
     }
 

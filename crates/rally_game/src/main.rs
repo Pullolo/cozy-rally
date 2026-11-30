@@ -1662,7 +1662,11 @@ impl App {
         clear_background(Color::new(horizon[0], horizon[1], horizon[2], 1.0));
         sess.draw_3d(&mut self.gpu, |_, _, _| {});
         let vps = sess.viewports(screen_width(), screen_height());
-        if let Some(h) = self.hud.as_ref().filter(|_| !self.hooks.no_hud) {
+        // event races: during a sky cutaway only the letterbox and its caption show
+        let cutaway = special_mode::cutaway_active(sess);
+        if cutaway {
+            special_mode::draw_cutaway(sess);
+        } else if let Some(h) = self.hud.as_ref().filter(|_| !self.hooks.no_hud) {
             for (i, vp) in vps.iter().enumerate() {
                 hud::draw_hud(sess, h, i, vp);
                 gameplay::draw_hud(sess, i, vp); // [gameplay] time-trial delta
@@ -1675,7 +1679,7 @@ impl App {
                 draw_rectangle(0.0, screen_height() * 0.5 - 2.0, screen_width(), 4.0, CREAM);
             }
         }
-        if !sess.paused && vps.len() == 1 && !self.hooks.no_hud {
+        if !sess.paused && vps.len() == 1 && !self.hooks.no_hud && !cutaway {
             touch::draw(settings::get().touch_steer);
         }
         if let Some(n) = &sess.night {

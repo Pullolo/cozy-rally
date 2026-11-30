@@ -295,6 +295,7 @@ pub(crate) fn km(def: &StageDef) -> String {
 /// format (race / hot laps) + night for circuit events
 fn event_chips(def: &StageDef) -> Vec<(String, Color)> {
     match def.kind {
+        EventKind::Together => vec![("Drive together".to_string(), with_alpha(PEACH, 0.55)), ("No clock".to_string(), with_alpha(MINT, 0.55))],
         EventKind::Race { rivals, .. } => {
             let mut v = vec![(format!("Race  -  {rivals} rivals"), with_alpha(PEACH, 0.55))];
             if def.params.night {
@@ -312,6 +313,15 @@ fn event_chips(def: &StageDef) -> Vec<(String, Color)> {
         }
         EventKind::TimeTrial => vec![(surface_name(def).to_string(), with_alpha(MINT, 0.55)), (difficulty_name(def.params.difficulty).to_string(), with_alpha(LAVENDER, 0.55))],
     }
+}
+
+/// What a medal needs in a race or drive-together event
+fn medal_target(def: &StageDef, md: Medal) -> String {
+    if def.is_together() {
+        let share = rally_core::special::TOGETHER_TARGETS.iter().find(|(m, _)| *m == md).map_or(0.0, |t| t.1);
+        return format!("{:.0}% together", share * 100.0);
+    }
+    race_target(md, def.platinum_margin())
 }
 
 /// What a medal needs in a race event
@@ -590,7 +600,7 @@ impl App {
             let medal = v.map(|v| v.medal).unwrap_or(Medal::None);
             draw_medal(mx, y + st_h * 0.5 + 6.0 * s, 26.0 * s, medal, a);
             let best = v.and_then(|v| v.best);
-            let gold = if st.is_race() { "Win".to_string() } else { v.and_then(|v| v.medal_times).map(|m| format_time(m.gold)).unwrap_or_else(|| "\u{2014}".into()) };
+            let gold = if st.is_together() { "75% together".to_string() } else if st.is_race() { "Win".to_string() } else { v.and_then(|v| v.medal_times).map(|m| format_time(m.gold)).unwrap_or_else(|| "\u{2014}".into()) };
             let tx = mx - 50.0 * s;
             text_right(&format!("Best  {}", best.map(format_time).unwrap_or_else(|| "--:--".into())), tx, y + 46.0 * s, 18.0 * s, INK);
             text_right(&format!("Gold  {gold}"), tx, y + 70.0 * s, 16.0 * s, shade(BUTTER, 0.7));
@@ -659,7 +669,7 @@ impl App {
         let view = stage_view(&vs, &def.id);
         let mt = view.and_then(|v| v.medal_times);
         // races award medals by place: no reference run needed
-        self.camp.request_reference(&def, mt.is_some() || def.is_race());
+        self.camp.request_reference(&def, mt.is_some() || !def.is_timed());
         let s = scale();
         let sw = screen_width();
         let sh = screen_height();
@@ -706,7 +716,7 @@ impl App {
             draw_medal(rx + 18.0 * s, ry + 19.0 * s, 9.0 * s, *md, 1.0);
             text(medal_name(*md), rx + 36.0 * s, mid_baseline(ry + 17.0 * s, 16.0 * s), 16.0 * s, INK);
             match tm {
-                _ if def.is_race() => text_right(&race_target(*md, def.platinum_margin()), rx + colw - 22.0 * s, mid_baseline(ry + 17.0 * s, 16.0 * s), 16.0 * s, INK),
+                _ if !def.is_timed() => text_right(&medal_target(&def, *md), rx + colw - 22.0 * s, mid_baseline(ry + 17.0 * s, 16.0 * s), 16.0 * s, INK),
                 Some(tm) => text_right(&format_time(*tm), rx + colw - 22.0 * s, mid_baseline(ry + 17.0 * s, 16.0 * s), 16.0 * s, INK),
                 None => {
                     let a = get_time() as f32 * 5.0 + i as f32;
@@ -716,7 +726,7 @@ impl App {
         }
         let by0 = my + 104.0 * s;
         text(&format!("Your best:  {}", best.map(format_time).unwrap_or_else(|| "not driven yet".into())), px, by0, 18.0 * s, INK);
-        if mt.is_none() && !def.is_race() {
+        if mt.is_none() && def.is_timed() {
             text_right("timing the reference run...", px + lw - 52.0 * s, by0, 15.0 * s, INK_SOFT);
         }
         // car / paint / assists
@@ -851,7 +861,8 @@ impl App {
         text_mid(&def.name, cx, m + 40.0 * s, 26.0 * s, INK_SOFT);
         // event races: how the wedding gates went, instead of "Stage complete"
         let gate_note = self.session.as_ref().and_then(|ss| ss.players.first().and_then(|p| crate::special_mode::gate_summary(ss, p.car)));
-        let done = if def.is_race() { format!("Finished P{place} of {field}") } else if let Some(g) = gate_note { g } else if def.laps > 1 { "Laps complete".to_string() } else { "Stage complete".to_string() };
+        let together = self.session.as_ref().and_then(|ss| ss.players.first().and_then(|p| crate::special_mode::together_share(ss, p.car)));
+        let done = if let Some(sh) = together { format!("Together {:.0}% of the way", sh * 100.0) } else if def.is_race() { format!("Finished P{place} of {field}") } else if let Some(g) = gate_note { g } else if def.laps > 1 { "Laps complete".to_string() } else { "Stage complete".to_string() };
         text_mid(&done, cx, m + 74.0 * s, 20.0 * s, INK_SOFT);
         let tp = pop((t - 0.2) * 1.2);
         text_sticker_centered(&format_time(res.time), cx, m + 140.0 * s, (64.0 * s * tp).max(1.0), BUTTER, 1.0);
@@ -880,9 +891,9 @@ impl App {
             text_mid(&format!("Previous best {}   ({:+.2})", format_time(pb), d), cx, iy, 18.0 * s, col);
         }
         let next = ui_res.medal_times.and_then(|m| [(Medal::Bronze, m.bronze), (Medal::Silver, m.silver), (Medal::Gold, m.gold), (Medal::Platinum, m.platinum)].into_iter().find(|(md, _)| *md > res.medal));
-        if def.is_race() {
+        if !def.is_timed() {
             if let Some(md) = [Medal::Bronze, Medal::Silver, Medal::Gold, Medal::Platinum].into_iter().find(|md| *md > res.medal) {
-                text_mid(&format!("{}: {}", medal_name(md), race_target(md, def.platinum_margin())), cx, iy + 26.0 * s, 16.0 * s, INK_SOFT);
+                text_mid(&format!("{}: {}", medal_name(md), medal_target(&def, md)), cx, iy + 26.0 * s, 16.0 * s, INK_SOFT);
             }
         } else if let Some((md, tm)) = next {
             text_mid(&format!("{} needs {}  ({:.1}s faster)", medal_name(md), format_time(tm), res.time - tm), cx, iy + 26.0 * s, 16.0 * s, INK_SOFT);

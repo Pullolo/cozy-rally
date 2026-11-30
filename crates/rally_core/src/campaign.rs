@@ -54,6 +54,10 @@ pub enum EventKind {
         /// AI skill 0..1
         skill: f32,
     },
+    /// Drive together (event races): medals by the share of the drive spent close to your
+    /// partner (a friend online or in split-screen, else an AI partner that keeps your pace).
+    /// No clock to beat (`special::together_medal`).
+    Together,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -79,6 +83,16 @@ fn one_lap() -> u32 {
 impl StageDef {
     pub fn is_race(&self) -> bool {
         matches!(self.kind, EventKind::Race { .. })
+    }
+
+    /// Medals from a time (reference run, medal times): time trials only
+    pub fn is_timed(&self) -> bool {
+        self.kind == EventKind::TimeTrial
+    }
+
+    /// Drive-together event (medals by togetherness)
+    pub fn is_together(&self) -> bool {
+        self.kind == EventKind::Together
     }
 
     /// Race distance in km

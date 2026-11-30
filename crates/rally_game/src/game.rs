@@ -115,7 +115,9 @@ impl RaceSession {
             let mut spec = pool[rng.range_i(0, pool.len() as i32) as usize];
             // circuits are one-make races: the circuit cars differ by ~20% in pace, so a mixed
             // field would never be close. Rivals drive the player's car when it suits the track.
-            if want_circuit {
+            // drive-together events: the partner drives your car too, so it can keep up
+            let together = rally_core::special::of_params(&config.track).is_some_and(|d| d.stage.is_together());
+            if want_circuit || together {
                 if let Some(p0) = config.players.first().filter(|p| pool.contains(&p.car)) {
                     spec = p0.car;
                 }
@@ -273,6 +275,8 @@ impl RaceSession {
         // AI at frame rate is fine (inputs are held across ticks)
         let track = self.world.track.clone();
         rally_core::ai::drive_all(&mut self.ais, &mut self.world, dt); // [gameplay] traffic-aware AI
+        // event races: an AI partner on a drive-together event keeps your pace
+        crate::special_mode::pace_partner(self);
         // finished players coast: autopilot takes over
         for p in &self.players {
             let r = &self.world.race.racers[p.car];

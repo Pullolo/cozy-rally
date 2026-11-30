@@ -86,6 +86,8 @@ pub fn grade_for(biome: Biome) -> Grade {
 pub enum TimeOfDay {
     Day,
     Golden,
+    /// Sunset (event races): the sun on the horizon, a pink-violet sky
+    Sunset,
     /// Night race (TrackParams::night): moonlight, stars, headlights
     Night,
 }
@@ -97,12 +99,14 @@ pub fn time_of_day(track: &Track) -> TimeOfDay {
     match std::env::var("COZY_TOD").ok().as_deref() {
         Some("day") => return TimeOfDay::Day,
         Some("golden") => return TimeOfDay::Golden,
+        Some("sunset") => return TimeOfDay::Sunset,
         _ => {}
     }
     // event races pick their own light (the event of the day varies it)
     if let Some(sp) = rally_core::special::of_params(&track.params) {
         return match sp.look {
             rally_core::special::Look::Golden => TimeOfDay::Golden,
+            rally_core::special::Look::Sunset => TimeOfDay::Sunset,
             rally_core::special::Look::Day => TimeOfDay::Day,
         };
     }
@@ -124,6 +128,18 @@ pub fn look_for(track: &Track, tod: TimeOfDay) -> BiomeStyle {
         st.fog = mix(st.fog, [0.98, 0.80, 0.66], 0.6);
         st.ambient = mix(st.ambient, [0.50, 0.44, 0.52], 0.6);
         st.fog_density *= 1.1;
+    }
+    if tod == TimeOfDay::Sunset {
+        // the sun sits on the horizon: long shadows, peach light, a violet sky overhead
+        let d = Vec3::from(st.sun_dir).normalize();
+        let flat = Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
+        st.sun_dir = (flat * 0.985 + Vec3::Y * 0.17).normalize().to_array();
+        st.sun_color = [1.28, 0.70, 0.44];
+        st.sky_top = mix(st.sky_top, [0.36, 0.34, 0.66], 0.75);
+        st.sky_horizon = mix(st.sky_horizon, [1.0, 0.64, 0.50], 0.85);
+        st.fog = mix(st.fog, [0.98, 0.70, 0.60], 0.75);
+        st.ambient = mix(st.ambient, [0.50, 0.38, 0.50], 0.7);
+        st.fog_density *= 1.15;
     }
     if tod == TimeOfDay::Night {
         // a clear, cool moonlit night: the moon hangs fairly high opposite the old sun so
@@ -1733,6 +1749,12 @@ impl Scene {
                     g.softness += 0.25;
                     g.threshold = (g.threshold * 0.8).min(0.75);
                     g.vignette += 0.25;
+                }
+                if tod == TimeOfDay::Sunset {
+                    g.warmth += 0.55;
+                    g.bloom *= 1.35;
+                    g.softness += 0.15;
+                    g.lift = [g.lift[0] * 1.0, g.lift[1] * 0.96, g.lift[2] * 1.05];
                 }
                 if tod == TimeOfDay::Golden {
                     g.warmth += 0.4;

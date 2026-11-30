@@ -89,6 +89,17 @@ fn check(d: &SpecialDef) -> Vec<String> {
     if opened != gates.len() || snapped != 0 || run.penalty != 0.0 {
         bad.push(format!("gates: {opened} opened, {snapped} snapped, penalty {}", run.penalty));
     }
+    // drive-together: a slower "player" and the AI partner pacing it must stay together
+    if d.stage.is_together() {
+        // a gentle player and a fast one: the partner (as the game sets it up) stays close
+        for player_skill in [0.55f32, 0.95] {
+            let share = together_drive(&track, player_skill);
+            println!("    together with a {player_skill:.2} driver: {:.0}% of the way ({:?})", share * 100.0, special::together_medal(share));
+            if share < 0.75 {
+                bad.push(format!("partner kept only {:.0}% together with a {player_skill} driver", share * 100.0));
+            }
+        }
+    }
     let r = reference_run(&d.stage);
     if r.is_none() {
         bad.push("reference run failed".into());
@@ -107,6 +118,35 @@ fn check(d: &SpecialDef) -> Vec<String> {
         t0.elapsed().as_secs_f32()
     );
     bad
+}
+
+/// A modest "player" (AI skill 0.55) and an eager partner (0.9) paced by `partner_input`:
+/// the share of the drive they spend within TOGETHER_RADIUS
+fn together_drive(track: &Arc<Track>, player_skill: f32) -> f32 {
+    // the partner exactly as the game makes it (campaign_mode: one AI racer at skill 1.0)
+    let mut world = World::new(track.clone(), &[RacerSetup { car_spec: 2, controller: Controller::Ai }, RacerSetup { car_spec: 2, controller: Controller::Local(0) }], 1);
+    let mut partner = AiDriver::racer(0, 1.0, track.params.seed);
+    let mut me = AiDriver::with_personality(Personality { skill: player_skill, aggression: 0.5, consistency: 0.95 }, RubberBand::default(), 3);
+    let (mut close, mut total) = (0.0f32, 0.0f32);
+    for _ in 0..(400.0 / TICK) as u64 {
+        let a = me.drive(&world.cars[1], &world.track, TICK);
+        let b = partner.drive(&world.cars[0], &world.track, TICK);
+        world.set_input(1, a);
+        let gap = world.race.racers[0].total - world.race.racers[1].total;
+        world.set_input(0, special::partner_input(b, gap));
+        world.tick();
+        world.drain_events();
+        if world.race.clock > 0.0 && !world.race.racers[1].finished {
+            total += TICK;
+            if world.cars[0].pos.distance(world.cars[1].pos) < special::TOGETHER_RADIUS {
+                close += TICK;
+            }
+        }
+        if world.race.racers[1].finished {
+            break;
+        }
+    }
+    if total > 0.0 { close / total } else { 0.0 }
 }
 
 fn main() {

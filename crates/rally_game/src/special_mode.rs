@@ -39,7 +39,27 @@ pub struct SpecialRun {
     pub show: Option<crate::fireworks::Show>,
     /// Camera for the finish show (eye, target, fov): the results screen uses it
     pub finish_cam: Option<(Vec3, Vec3, f32)>,
+    /// Drive-together events: (seconds close to someone, seconds driven) per car
+    together: Vec<(f32, f32)>,
+    /// Hearts floating up between cars driving together: (position, birth time)
+    hearts: Vec<(Vec3, f32)>,
+    next_heart: f32,
+    /// Race clock at the last frame (time steps for the together meter)
+    last_clock: f32,
+    /// A sky cutaway playing (solo, untimed events): the world holds still meanwhile
+    cutaway: Option<Cutaway>,
 }
+
+/// The camera leaves the road to look at the sky for a few seconds
+struct Cutaway {
+    eye: Vec3,
+    look0: Vec3,
+    look1: Vec3,
+    caption: String,
+    start: f32,
+}
+
+const CUTAWAY_TIME: f32 = 4.2;
 
 /// A small framed view of a landmark while you keep driving
 struct Postcard {
@@ -61,7 +81,7 @@ impl SpecialRun {
         let runs = (0..cars).map(|_| GateRun::new(track)).collect();
         let anims = (0..cars).map(|_| vec![RibbonAnim::default(); gates.len()]).collect();
         let moments_done = vec![false; def.moments.len()];
-        Some(SpecialRun { def, gates, runs, anims, toast: None, moments_done, postcard: None, show: None, finish_cam: None })
+        Some(SpecialRun { def, gates, runs, anims, toast: None, moments_done, postcard: None, show: None, finish_cam: None, together: vec![(0.0, 0.0); cars], hearts: Vec::new(), next_heart: 0.0, last_clock: 0.0, cutaway: None })
     }
 
     /// Seconds added to `car`'s time (gates driven through)
@@ -86,6 +106,44 @@ pub fn gate_summary(sess: &RaceSession, car: usize) -> Option<String> {
     })
 }
 
+/// Drive-together events: the share (0..1) of the drive `car` spent close to another car
+pub fn together_share(sess: &RaceSession, car: usize) -> Option<f32> {
+    let sp = sess.special.as_ref()?;
+    if !sp.def.stage.is_together() {
+        return None;
+    }
+    let (close, total) = sp.together.get(car).copied()?;
+    Some(if total < 0.5 { 1.0 } else { (close / total).clamp(0.0, 1.0) })
+}
+
+/// The nearest other car to `car` and its distance
+fn nearest_other(sess: &RaceSession, car: usize) -> Option<(usize, f32)> {
+    let p = sess.world.cars[car].pos;
+    (0..sess.world.cars.len()).filter(|&o| o != car).map(|o| (o, sess.world.cars[o].pos.distance(p))).min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Drive-together events: the AI partner keeps the player's pace, a few metres ahead (called
+/// after the AI drove, before the world steps)
+pub fn pace_partner(sess: &mut RaceSession) {
+    let Some(sp) = sess.special.as_ref() else { return };
+    if !sp.def.stage.is_together() {
+        return;
+    }
+    let Some(p0) = sess.players.first().map(|p| p.car) else { return };
+    let me = sess.world.race.racers[p0].total;
+    for i in 0..sess.world.cars.len() {
+        if !matches!(sess.world.controllers[i], Controller::Ai) || i == p0 {
+            continue;
+        }
+        if sess.world.race.racers[p0].finished {
+            continue;
+        }
+        let gap = sess.world.race.racers[i].total - me;
+        let inp = special::partner_input(sess.world.inputs[i], gap);
+        sess.world.set_input(i, inp);
+    }
+}
+
 /// Seconds added to a car's finish time by the event (0 on normal tracks)
 pub fn penalty(sess: &RaceSession, car: usize) -> f32 {
     sess.special.as_ref().map_or(0.0, |s| s.penalty(car))
@@ -97,6 +155,8 @@ pub fn frame(sess: &mut RaceSession) {
         return;
     }
     moments(sess);
+    together(sess);
+    cutaway_frame(sess);
     let Some(sp) = sess.special.as_mut() else { return };
     if sess.world.race.clock <= 0.0 {
         return;
@@ -138,6 +198,67 @@ pub fn frame(sess: &mut RaceSession) {
     }
 }
 
+/// The together meter (every human car) and the hearts between cars driving together
+fn together(sess: &mut RaceSession) {
+    let clock = sess.world.race.clock;
+    let now = sess.time;
+    let Some(sp) = sess.special.as_ref() else { return };
+    let dt = (clock - sp.last_clock).clamp(0.0, 0.5);
+    let on = sp.def.stage.is_together();
+    let mut updates = Vec::new();
+    let mut heart_at = None;
+    if on && clock > 0.0 && !sess.hold {
+        for c in 0..sess.world.cars.len() {
+            if matches!(sess.world.controllers[c], Controller::Ai) || sess.world.race.racers[c].finished {
+                continue;
+            }
+            let close = nearest_other(sess, c).map(|(o, d)| (o, d < special::TOGETHER_RADIUS));
+            updates.push((c, close.is_some_and(|x| x.1)));
+            if Some(c) == sess.players.first().map(|p| p.car) {
+                if let Some((o, true)) = close {
+                    heart_at = Some((sess.world.cars[c].pos + sess.world.cars[o].pos) * 0.5);
+                }
+            }
+        }
+    }
+    let Some(sp) = sess.special.as_mut() else { return };
+    sp.last_clock = clock;
+    for (c, close) in updates {
+        if let Some(t) = sp.together.get_mut(c) {
+            t.1 += dt;
+            if close {
+                t.0 += dt;
+            }
+        }
+    }
+    if let Some(mid) = heart_at {
+        if now >= sp.next_heart {
+            let j = (now * 12.9898).sin() * 43_758.547;
+            let j = j - j.floor();
+            sp.hearts.push((mid + Vec3::new((j - 0.5) * 2.0, 1.4, (j * 7.0).fract() - 0.5), now));
+            sp.next_heart = now + 0.45;
+        }
+    }
+    sp.hearts.retain(|h| now - h.1 < 2.2);
+}
+
+/// A sky cutaway: the camera turns from the road to the sun, then hands back (solo)
+fn cutaway_frame(sess: &mut RaceSession) {
+    let now = sess.time;
+    let Some(sp) = sess.special.as_mut() else { return };
+    let Some(c) = &sp.cutaway else { return };
+    let t = now - c.start;
+    if t >= CUTAWAY_TIME {
+        sp.cutaway = None;
+        sess.hold = false;
+        sess.cam_override = None;
+        return;
+    }
+    let k = ((t - 0.4) / 2.4).clamp(0.0, 1.0);
+    let k = k * k * (3.0 - 2.0 * k);
+    sess.cam_override = Some((c.eye, c.look0.lerp(c.look1, k), 55f32.to_radians()));
+}
+
 /// Checkpoint moments of player 1: postcards mid-race, the fireworks show at the finish
 fn moments(sess: &mut RaceSession) {
     let mode = crate::settings::get().moments;
@@ -146,16 +267,24 @@ fn moments(sess: &mut RaceSession) {
     let now = sess.time;
     let racer = sess.world.race.racers[p0].clone();
     let track = sess.world.track.clone();
+    let online = sess.config.online.is_some();
+    let sess_clock = sess.world.race.clock;
+    let (cpos, crot) = (sess.world.cars[p0].pos, sess.world.cars[p0].rot);
+    let sun = sess.scene.env.sun_dir;
+    let mut start_cut = false;
     let Some(sp) = sess.special.as_mut() else { return };
     for k in 0..sp.def.moments.len() {
         if sp.moments_done[k] {
             continue;
         }
         let m = sp.def.moments[k].clone();
-        let due = match m.at {
-            special::MomentAt::Progress(f) => racer.progress >= f && !racer.finished,
-            special::MomentAt::Finish => racer.finished,
-        };
+        // test hook COZY_MOMENT=<k>: moment k plays 2 s into the race
+        let forced = std::env::var("COZY_MOMENT").ok().and_then(|v| v.parse::<usize>().ok()) == Some(k) && racer.progress > 0.0 && sess_clock > 2.0;
+        let due = forced
+            || match m.at {
+                special::MomentAt::Progress(f) => racer.progress >= f && !racer.finished,
+                special::MomentAt::Finish => racer.finished,
+            };
         if !due {
             continue;
         }
@@ -172,6 +301,21 @@ fn moments(sess: &mut RaceSession) {
                     sp.postcard = Some(Postcard { eye, target, caption, s, start: now });
                     crate::audio::split_chime(true);
                 }
+            }
+            special::MomentShow::Sky { caption } => {
+                // untimed solo events only: the world holds still while the camera looks up
+                if mode != 0 || split || online || sp.def.stage.is_timed() {
+                    continue;
+                }
+                let fwd = crot * Vec3::NEG_Z;
+                let fwd = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+                let eye = cpos + Vec3::Y * 2.2 - fwd * 5.5;
+                let sun_flat = Vec3::new(sun.x, 0.0, sun.z).normalize_or_zero();
+                // look along the road first, then up into the sunset
+                let look0 = cpos + fwd * 40.0 + Vec3::Y * 1.0;
+                let look1 = eye + sun_flat * 100.0 + Vec3::Y * (sun.y.max(0.08) * 100.0 + 6.0);
+                sp.cutaway = Some(Cutaway { eye, look0, look1, caption, start: now });
+                start_cut = true;
             }
             special::MomentShow::Fireworks { words } => {
                 if mode != 0 {
@@ -198,6 +342,11 @@ fn moments(sess: &mut RaceSession) {
             }
         }
     }
+    if start_cut {
+        sess.hold = true;
+        crate::audio::split_chime(true);
+    }
+    let Some(sp) = sess.special.as_mut() else { return };
     if let Some(show) = sp.show.as_mut() {
         for _ in 0..show.take_booms(now).min(3) {
             // a soft, distant thump for each burst
@@ -286,6 +435,9 @@ pub fn draw_world(sess: &RaceSession, gpu: &mut Gpu, view: &View, player: usize)
     if let Some(show) = &sp.show {
         show.draw(gpu, view, &sess.scene.env, sess.time);
     }
+    if !sp.hearts.is_empty() {
+        draw_hearts(&sp.hearts, sess, gpu, view);
+    }
     if sp.gates.is_empty() {
         return;
     }
@@ -302,6 +454,41 @@ pub fn draw_world(sess: &RaceSession, gpu: &mut Gpu, view: &View, player: usize)
     }
     if let Some(ch) = m.chunks.first() {
         gpu.draw_dynamic(&ch.vertices, &ch.indices, view, &sess.scene.env, Mat4::IDENTITY, &DrawParams { cast_shadow: false, receive_shadow: false, unlit: 0.3, rim: 0.4, ..Default::default() }, 1);
+    }
+}
+
+/// Pink hearts rising and fading between cars driving together (camera-facing)
+fn draw_hearts(hearts: &[(Vec3, f32)], sess: &RaceSession, gpu: &mut Gpu, view: &View) {
+    use crate::render::mesh::{rgba, Vertex};
+    let fwd = view.forward();
+    let cr = fwd.cross(Vec3::Y).normalize_or_zero();
+    let cu = cr.cross(fwd).normalize_or_zero();
+    let mut v: Vec<Vertex> = Vec::new();
+    let mut idx: Vec<u16> = Vec::new();
+    for (p, t0) in hearts {
+        let age = sess.time - t0;
+        let pos = *p + Vec3::Y * (age * 0.9) + cr * (age * 2.4 + t0).sin() * 0.25;
+        if pos.distance(view.eye) > 120.0 {
+            continue;
+        }
+        let a = (1.0 - age / 2.2).clamp(0.0, 1.0) * (age / 0.2).min(1.0);
+        let r = 0.32 + age * 0.08;
+        let base = v.len() as u16;
+        v.push(Vertex { pos: pos.to_array(), normal: [0.0, 1.0, 0.0], color: rgba([1.0, 0.55, 0.68], a) });
+        let n = 16;
+        for k in 0..n {
+            let t = k as f32 / n as f32 * std::f32::consts::TAU;
+            let x = 16.0 * t.sin().powi(3) / 17.0;
+            let y = (13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos()) / 17.0;
+            let q = pos + (cr * x + cu * y) * r;
+            v.push(Vertex { pos: q.to_array(), normal: [0.0, 1.0, 0.0], color: rgba([0.98, 0.36, 0.52], a) });
+        }
+        for k in 0..n as u16 {
+            idx.extend_from_slice(&[base, base + 1 + k, base + 1 + (k + 1) % n as u16]);
+        }
+    }
+    if !idx.is_empty() {
+        gpu.draw_dynamic(&v, &idx, view, &sess.scene.env, Mat4::IDENTITY, &DrawParams { unlit: 1.0, tint: [1.4, 1.3, 1.35, 1.0], cast_shadow: false, receive_shadow: false, ..Default::default() }, 1);
     }
 }
 
@@ -417,7 +604,7 @@ pub fn draw_hud(sess: &RaceSession, player: usize, vp: &Viewport) {
             if d < 160.0 && d > -1.0 {
                 let txt = if d > 40.0 { format!("Wedding gate in {:.0} m: stop for the ribbon", d) } else { "Stop! The villagers want sweets".to_string() };
                 let w = macroquad::prelude::measure_text(&txt, None, (22.0 * k) as u16, 1.0).width.max(300.0 * k) + 60.0 * k;
-                let y = vp.y + vp.h * 0.2;
+                let y = vp.y + vp.h * 0.29;
                 rounded_rect(cx - w * 0.5, y, w, 40.0 * k, 20.0 * k, with_alpha(BUTTER, 0.92));
                 text_centered(&txt, cx, y + 27.0 * k, 22.0 * k, INK);
             }
@@ -442,11 +629,46 @@ pub fn draw_hud(sess: &RaceSession, player: usize, vp: &Viewport) {
             }
         }
     }
+    if sp.def.stage.is_together() {
+        if let Some(share) = together_share(sess, car) {
+            // the together meter: a heart, the share and the medal it is worth
+            let medal = special::together_medal(share);
+            let col = crate::campaign_screens::medal_color(medal);
+            let txt = format!("Together {:.0}%", share * 100.0);
+            let next = special::TOGETHER_TARGETS.iter().rev().find(|(m, _)| *m > medal).map(|(m, t)| format!("  {:?} at {:.0}%", m, t * 100.0)).unwrap_or_default();
+            let full = format!("{txt}{next}");
+            let w = macroquad::prelude::measure_text(&full, None, (20.0 * k) as u16, 1.0).width + 76.0 * k;
+            let y = vp.y + vp.h * 0.29;
+            rounded_rect(cx - w * 0.5, y, w, 40.0 * k, 20.0 * k, with_alpha(CREAM, 0.92));
+            rounded_rect(cx - w * 0.5, y, 44.0 * k, 40.0 * k, 20.0 * k, if medal == rally_core::campaign::Medal::None { with_alpha(PEACH, 0.6) } else { with_alpha(col, 0.95) });
+            heart(cx - w * 0.5 + 22.0 * k, y + 20.0 * k, 9.0 * k, BERRY);
+            text_centered(&full, cx + 20.0 * k, y + 27.0 * k, 20.0 * k, INK);
+        }
+    }
     if let Some((txt, good, until)) = &sp.toast {
         if get_time() < *until && player == 0 {
             text_outlined_centered(txt, cx, vp.y + vp.h * 0.3, 32.0 * k, if *good { MINT } else { PEACH });
         }
     }
+}
+
+/// A sky cutaway is playing (the race HUD steps aside)
+pub fn cutaway_active(sess: &RaceSession) -> bool {
+    sess.special.as_ref().is_some_and(|s| s.cutaway.is_some())
+}
+
+/// Letterbox bars and the caption while the camera looks at the sky (instead of the HUD)
+pub fn draw_cutaway(sess: &RaceSession) {
+    let Some(c) = sess.special.as_ref().and_then(|s| s.cutaway.as_ref()) else { return };
+    let k = scale();
+    let t = sess.time - c.start;
+    let a = (t / 0.4).min(1.0).min((CUTAWAY_TIME - t) / 0.4).clamp(0.0, 1.0);
+    let sw = macroquad::prelude::screen_width();
+    let sh = macroquad::prelude::screen_height();
+    let bar = sh * 0.12 * a;
+    macroquad::prelude::draw_rectangle(0.0, 0.0, sw, bar, macroquad::prelude::Color::new(0.08, 0.06, 0.1, 1.0));
+    macroquad::prelude::draw_rectangle(0.0, sh - bar, sw, bar, macroquad::prelude::Color::new(0.08, 0.06, 0.1, 1.0));
+    text_outlined_centered(&c.caption, sw * 0.5, sh - bar * 0.45, 30.0 * k, with_alpha(CREAM, a));
 }
 
 /// A little heart (two circles and a triangle), centred at (cx, cy)
@@ -460,6 +682,22 @@ fn heart(cx: f32, cy: f32, r: f32, c: macroquad::prelude::Color) {
 /// Camera for the results screen while the finish show plays (None: the usual orbit)
 pub fn results_camera(sess: &RaceSession) -> Option<(Vec3, Vec3, f32)> {
     let sp = sess.special.as_ref()?;
+    if sp.def.stage.is_together() && sp.show.is_none() {
+        // the two of you at the end of the road: a slow orbit round both cars, low, so the
+        // sunset sky fills the frame behind them
+        let me = sess.players.first()?.car;
+        let (o, _) = nearest_other(sess, me)?;
+        let (a, _) = interp(&sess.world.cars[me], sess.alpha);
+        let (b, _) = interp(&sess.world.cars[o], sess.alpha);
+        // a partner still far away: just your car
+        let (mid, r) = if a.distance(b) < 40.0 { ((a + b) * 0.5, 9.0 + a.distance(b) * 0.6) } else { (a, 9.0) };
+        let ang = sess.time * 0.18;
+        let eye = mid + Vec3::new(ang.cos() * r, 2.6, ang.sin() * r);
+        // the results panel covers the left: look a little left of the cars so they sit right
+        let look = (mid - eye).normalize_or_zero();
+        let right = look.cross(Vec3::Y).normalize_or_zero();
+        return Some((eye, mid + Vec3::Y * 1.2 - right * (r * 0.38), 50f32.to_radians()));
+    }
     let show = sp.show.as_ref()?;
     (sess.time < show.start + show.duration() + 1.0).then_some(sp.finish_cam?)
 }

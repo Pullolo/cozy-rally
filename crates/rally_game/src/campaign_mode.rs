@@ -207,7 +207,7 @@ pub fn active_ghost_file() -> Option<PathBuf> {
 /// Medal thresholds for a stage (headless reference run on first use, then cached on disk).
 /// None for race events (medals by place).
 pub fn medal_times(id: &str) -> Option<MedalTimes> {
-    if find_stage(id).is_some_and(|s| s.is_race()) {
+    if find_stage(id).is_some_and(|s| !s.is_timed()) {
         return None;
     }
     let cached = STATE.with(|s| {
@@ -267,12 +267,12 @@ pub fn chapters_of(kind: CampaignKind) -> Vec<ChapterView> {
                         locked: !unlocked,
                         medal: p.map(|p| p.medal).unwrap_or(Medal::None),
                         best: p.map(|p| p.best_ms as f32 / 1000.0),
-                        medal_times: if sd.is_race() { None } else { st.medals.get(&sd.id).map(|r| medals_from_reference(*r)) },
+                        medal_times: if !sd.is_timed() { None } else { st.medals.get(&sd.id).map(|r| medals_from_reference(*r)) },
                         race: sd.is_race(),
                         laps: sd.laps,
                         rivals: match sd.kind {
                             EventKind::Race { rivals, .. } => rivals,
-                            EventKind::TimeTrial => 0,
+                            EventKind::TimeTrial | EventKind::Together => 0,
                         },
                         platinum_margin: sd.platinum_margin(),
                         night: sd.params.night,
@@ -294,6 +294,9 @@ pub fn start_stage(id: &str, car: usize, paint: usize, assists: (&str, f32)) -> 
     let (ai_count, ai_skill) = match stage.kind {
         EventKind::Race { rivals, skill } => (rivals as usize, skill),
         EventKind::TimeTrial => (0, 0.7),
+        // drive together: an AI partner who keeps your pace (special_mode::pace_partner). At
+        // full skill it can keep up with a fast player too; when ahead it waits.
+        EventKind::Together => (1, 1.0),
     };
     let cfg = SessionConfig {
         track: stage.params.clone(),
@@ -473,7 +476,8 @@ pub fn frame(sess: &mut RaceSession) {
         }));
         if let Some((id, assists, splits, medals, race)) = info {
             let replay = sess.tt.as_ref().and_then(|t| t.tt.last_ghost.as_ref()).map(|g| g.to_bytes()).unwrap_or_default();
-            let place_medal = race.as_ref().map(|d| d.race_medal(place, 0.0));
+            // drive-together events: the medal is how much of the way you drove together
+            let place_medal = crate::special_mode::together_share(sess, car).map(rally_core::special::together_medal).or_else(|| race.as_ref().map(|d| d.race_medal(place, 0.0)));
             let r = record_finish(&id, &assists, sess.world.cars[car].spec.id, time, &splits, medals, place_medal, &replay);
             // [audio] medal jingle, then the record fanfare when an earlier best was beaten
             crate::audio::medal_jingle(r.medal);

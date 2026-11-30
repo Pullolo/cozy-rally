@@ -31,6 +31,7 @@ fn main() {
                         println!("  {:32} TT  REFERENCE RUN FAILED", ev.id);
                     }
                 },
+                EventKind::Together => {}
                 EventKind::Race { rivals, skill: ai_skill } => {
                     let track = Arc::new(Track::generate(&ev.params));
                     let car = ev.cars[0] as usize;

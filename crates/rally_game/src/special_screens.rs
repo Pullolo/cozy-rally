@@ -36,6 +36,7 @@ fn chips_for(d: &SpecialDef) -> Vec<(String, Color, Option<WxKind>)> {
         match (d.stage.params.night, d.look) {
             (true, _) => "Night".to_string(),
             (_, Look::Golden) => "Golden hour".to_string(),
+            (_, Look::Sunset) => "Sunset".to_string(),
             (_, Look::Day) => "Daytime".to_string(),
         },
         with_alpha(PEACH, 0.5),

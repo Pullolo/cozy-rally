@@ -98,7 +98,11 @@ crates/rally_game/   macroquad app
                    time, also online), car dressing (models/dressing.rs: ribbons, JUST MARRIED
                    sign, tin cans), landmark postcards (an inset viewport in draw_3d) and the
                    finish show (fireworks.rs words written by fireworks, dotfont.rs 5x7 dot font
-                   with Polish letters); the results screens watch the show over the church
+                   with Polish letters); the results screens watch the show over the church.
+                   Drive-together events (EventKind::Together): the together meter, hearts
+                   between cars, an AI partner that keeps your pace (special::partner_input,
+                   same car as yours), a sky cutaway in untimed solo events (world on `hold`,
+                   letterbox instead of the HUD), and the finish orbit round both cars
   spectate.rs      online, after you finish: results show live standings and "Watch the race" puts
                    player 1's chase camera on a friend still racing (RaceSession::spectate /
                    view_car: camera, weather, lamps and engine sound follow the watched car)
@@ -151,7 +155,8 @@ Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for s
 `COZY_SPECTATE=1` (online results start watching the friends still racing),
 `COZY_SCREEN=specials` (Event races), `COZY_CAMPAIGN_STAGE=sp-church-run` (+ `COZY_SCREEN=stage`) runs
 an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|gate<k>` (frame a set piece),
-`COZY_DISCIPLINE=event` (with `COZY_SCREEN=online_setup`), `COZY_ONLINE_EVENT=<n>` + `COZY_ONLINE_MSG=<text>`
+`COZY_DISCIPLINE=event` (with `COZY_SCREEN=online_setup`), `COZY_MOMENT=<k>` (an event's moment k plays 2 s
+into the race), `COZY_TOD=sunset`, `COZY_ONLINE_EVENT=<n>` + `COZY_ONLINE_MSG=<text>`
 (the `COZY_ONLINE_LEAD` leader sets an event race; 0 = today's),
 `COZY_CAMPAIGN=circuit` (campaign screen on the circuit season), `COZY_CAMPAIGN_STAGE=<event id>`,
 `COZY_UNLOCK_ALL=1`, `COZY_WEATHER_CLOCK=<s>` (start time-based weather that far in, e.g. a mid-race
