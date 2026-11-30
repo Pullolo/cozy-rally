@@ -23,9 +23,15 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
   layout.rs    rally layout planner (corner complexes, exact loop closure), crests/jumps
   surfacemap.rs surface sections + organic patches with smooth transitions, road_color
   pacenotes.rs rally pace notes from the centre line (UI-agnostic, serialisable)
-  biome.rs     9 biomes: palette + surfaces + terrain character; `Biome::is_snowy()` (Snow, Taiga);
+  biome.rs     11 biomes: palette + surfaces + terrain character; `Biome::is_snowy()` (Snow, Taiga);
                Poland (wheat, oaks, storks, shrines, Zalipie cottages) and Philippines (palms,
-               bahay kubo, carabao, jeepneys, rice terraces stepped into hillsides in track.rs)
+               bahay kubo, carabao, jeepneys, rice terraces stepped into hillsides in track.rs).
+               RiceTerraces: whole mountainsides in ~2.6 m steps (track.rs `terrace_steps`) on a
+               finer 1.25 m terrain grid (`terrain_cell`); paddies are RicePaddy props on the flats
+               and glossy terrain (scene.rs `GroundPainter::gloss`, `DrawParams::vertex_gloss`).
+               CottonSavanna: red laterite roads, a rotated grid of field parcels
+               (track.rs `cotton_parcel`, shared by the prop placement and the ground painter)
+               filled with CottonField strips, baobabs, acacias, round huts, zebu, granite domes
                shares snow caps / snowfall / bright snowy nights. Taiga: plowed snowbanks are
                terrain berms beside the verge (track.rs `snowbank`), aurora on night stages
   race.rs      countdown, checkpoints, laps, placings, respawns
@@ -147,14 +153,15 @@ Online test: run `rally_server --port 27999`, then two game instances with
 `COZY_ONLINE=127.0.0.1:27999 COZY_NAME=Alice COZY_ONLINE_LEAD=2` (leader: picks a 1-lap race and
 starts once 2 are in) and `COZY_ONLINE=127.0.0.1:27999 COZY_NAME=Bob`, plus `COZY_AUTOPLAY=1`
 and separate `COZY_SETTINGS` files.
-Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for screenshots: no HUD, touch widgets or racing line), `COZY_BIOME=0..9` (0 random, 1 Meadow, 2 Autumn,
-3 Snow, 4 Desert, 5 Coast, 6 Mountain Forest, 7 Snowy Taiga, 8 Polish Countryside, 9 Philippine Province;
+Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for screenshots: no HUD, touch widgets or racing line), `COZY_BIOME=0..11` (0 random, 1 Meadow, 2 Autumn,
+3 Snow, 4 Desert, 5 Coast, 6 Mountain Forest, 7 Snowy Taiga, 8 Polish Countryside, 9 Philippine Province,
+10 Rice Terraces, 11 Cotton Savanna;
 `SIM_BIOME` likewise for the sim example), `COZY_SCREEN=title|setup|online_setup|help|race|campaign|stage_intro|stage`, `COZY_MSAA=1`,
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
 `COZY_SPECTATE=1` (online results start watching the friends still racing),
 `COZY_SCREEN=specials` (Event races), `COZY_CAMPAIGN_STAGE=sp-church-run` (+ `COZY_SCREEN=stage`) runs
-an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|gate<k>` (frame a set piece),
+an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|fire|gate<k>|high<m>` (frame a set piece; `high<m>` looks down from m metres up),
 `COZY_DISCIPLINE=event` (with `COZY_SCREEN=online_setup`), `COZY_MOMENT=<k>` (an event's moment k plays 2 s
 into the race), `COZY_TOD=sunset`, `COZY_ONLINE_EVENT=<n>` + `COZY_ONLINE_MSG=<text>`
 (the `COZY_ONLINE_LEAD` leader sets an event race; 0 = today's),

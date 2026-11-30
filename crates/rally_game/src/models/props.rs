@@ -27,6 +27,8 @@ fn biome_of(style: &BiomeStyle) -> Biome {
         "Snowy Taiga" => Biome::Taiga,
         "Polish Countryside" => Biome::Poland,
         "Philippine Province" => Biome::Philippines,
+        "Rice Terraces" => Biome::RiceTerraces,
+        "Cotton Savanna" => Biome::CottonSavanna,
         _ => Biome::Meadow,
     }
 }
@@ -2000,6 +2002,12 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         Carabao => carabao(m, &f, p),
         Jeepney => jeepney(m, &f, p),
         Banana => banana(m, &f, p, style),
+        RicePaddy => rice_paddy(m, &f, p),
+        CottonField => cotton_field(m, &f, p),
+        Baobab => baobab(m, &f, p, style),
+        Acacia => acacia(m, &f, p, style),
+        RoundHut => round_hut(m, &f, p),
+        Zebu => zebu(m, &f, p),
     }
 }
 
@@ -2164,6 +2172,9 @@ fn wheat_field(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
 /// Bahay kubo: bamboo hut on stilts, woven walls, steep nipa roof, a ladder; variant 1 is a
 /// sari-sari store (shop window with a counter and a sign)
 fn bahay_kubo(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    if p.variant == 2 {
+        return ifugao_hut(m, f);
+    }
     let bamboo = [0.82, 0.72, 0.42];
     let weave = [0.88, 0.78, 0.55];
     let nipa = [0.62, 0.52, 0.32];
@@ -2303,6 +2314,242 @@ fn banana(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
     }
     let base = f.pos.y;
     m.sway_since(mk, move |q| ((q.y - base - 1.2) / 1.0).clamp(0.0, 1.0) * 0.5);
+}
+
+// ------------------------------------------------------------------ Rice Terraces
+
+/// A paddy on a terrace step: water mirroring the sky, grassy bunds round it and rows of rice
+/// along the contour (local X). Variant 0 young rice, 1 taller, 2 golden and ripe.
+fn rice_paddy(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let (hx, hz) = (3.5f32, 2.0f32);
+    // the water itself is the glossy terrain under the paddy (scene.rs GroundPainter::gloss)
+    // low bunds (little earth walls topped with grass) on the four sides
+    let bund = [0.58, 0.84, 0.36];
+    for sz in [-1.0f32, 1.0] {
+        m.cube(f.at(0.0, 0.05, sz * hz), Vec3::new(hx + 0.18, 0.08, 0.18), rgb(bund));
+    }
+    for sx in [-1.0f32, 1.0] {
+        m.cube(f.at(sx * hx, 0.05, 0.0), Vec3::new(0.18, 0.08, hz), rgb(bund));
+    }
+    let (h, col, head) = match p.variant % 3 {
+        0 => (0.34f32, [0.58, 0.90, 0.34], None),
+        1 => (0.55, [0.48, 0.82, 0.30], None),
+        _ => (0.7, [0.92, 0.80, 0.36], Some([0.98, 0.88, 0.46])),
+    };
+    let mk = m.mark();
+    for row in 0..4 {
+        let z = (row as f32 / 3.0 - 0.5) * (hz * 2.0 - 0.9);
+        for k in 0..7 {
+            let x = (k as f32 / 6.0 - 0.5) * (hx * 2.0 - 0.9) + (f.r(k as f32 + row as f32 * 5.0) - 0.5) * 0.2;
+            let hh = h * (0.85 + f.r(k as f32 * 2.1 + row as f32) * 0.3);
+            let b = Vec3::new(x, 0.0, z);
+            // two crossed blades per clump
+            // (normals point up, like grass: the blades catch the sky instead of going dark)
+            for (dx, dz) in [(0.14f32, 0.0f32), (0.0, 0.14)] {
+                m.tri_n(f.p_v(b - Vec3::new(dx, 0.0, dz)), f.p_v(b + Vec3::new(dx, 0.0, dz)), f.p_v(b + Vec3::new(dx * 0.3, hh, dz * 0.3)), Vec3::Y, rgb(shade(col, 0.92 + 0.1 * (k % 2) as f32)));
+            }
+            if let Some(hc) = head {
+                m.blob(f.base * Mat4::from_translation(b + Vec3::new(0.05, hh, 0.0)), Vec3::new(0.06, 0.1, 0.06), 1, 4, rgb(hc));
+            }
+        }
+    }
+    let base = f.pos.y;
+    m.sway_since(mk, move |q| ((q.y - base) / 0.7).clamp(0.0, 1.0) * 0.55);
+}
+
+/// Ifugao hut: a small house on four thick posts (with rat guards) under a tall pyramid of thatch
+fn ifugao_hut(m: &mut MeshBuilder, f: &Frame) {
+    let wood = [0.42, 0.30, 0.22];
+    let thatch = [0.70, 0.58, 0.36];
+    let (r, floor) = (1.3f32, 1.7f32);
+    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        m.beam(f.p(sx * r * 0.8, 0.0, sz * r * 0.8), f.p(sx * r * 0.8, floor, sz * r * 0.8), 0.2, rgb(wood));
+        m.cylinder(f.at(sx * r * 0.8, floor - 0.35, sz * r * 0.8), 0.32, 0.04, 8, rgb(shade(wood, 1.2)), rgb(shade(wood, 1.2)));
+    }
+    m.cube(f.at(0.0, floor + 0.08, 0.0), Vec3::new(r + 0.1, 0.08, r + 0.1), rgb(shade(wood, 0.9)));
+    m.cube(f.at(0.0, floor + 0.75, 0.0), Vec3::new(r, 0.6, r), rgb(shade(wood, 1.1)));
+    m.cube(f.at(0.0, floor + 0.65, -r - 0.02), Vec3::new(0.35, 0.45, 0.03), rgb(DARK));
+    // the tall pyramid roof, flaring out over the walls
+    let (y0, top, o) = (floor + 1.1, floor + 4.6, 1.15);
+    let c = [f.p(-r - o, y0, -r - o), f.p(r + o, y0, -r - o), f.p(r + o, y0, r + o), f.p(-r - o, y0, r + o)];
+    let apex = f.p(0.0, top, 0.0);
+    for k in 0..4 {
+        let (a, b) = (c[k], c[(k + 1) % 4]);
+        let mid = (a + b) * 0.5;
+        let out = (mid - f.p(0.0, y0, 0.0)) + Vec3::Y * 0.5;
+        face(m, &[a, b, apex], out, rgb(shade(thatch, 0.92 + 0.06 * (k % 2) as f32)));
+        face(m, &[a, b, apex], -out, rgb(shade(thatch, 0.6)));
+    }
+    m.beam(apex - Vec3::Y * 0.1, apex + Vec3::Y * 0.5, 0.08, rgb(wood));
+    // a ladder up to the door
+    for sx in [-1.0f32, 1.0] {
+        m.beam(f.p(sx * 0.25, 0.0, -r - 1.0), f.p(sx * 0.25, floor, -r - 0.1), 0.06, rgb(wood));
+    }
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        m.beam(f.p(-0.25, floor * t, -r - 1.0 + 0.9 * t), f.p(0.25, floor * t, -r - 1.0 + 0.9 * t), 0.04, rgb(wood));
+    }
+}
+
+// ------------------------------------------------------------------ Cotton Savanna
+
+/// A strip of cotton field: four rows of bushes on red earth, dotted with open white bolls
+/// (variant 1: greener, a few creamy-pink flowers; 2: a heap of picked cotton and sacks at
+/// the end of the rows)
+fn cotton_field(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let v = p.variant % 3;
+    let leaf = if v == 1 { [0.34, 0.50, 0.22] } else { [0.40, 0.46, 0.24] };
+    let white = [0.99, 0.98, 0.95];
+    let mk = m.mark();
+    for (row, z) in [-2.25f32, -0.75, 0.75, 2.25].iter().enumerate() {
+        for (k, (x0, x1)) in [(-3.95f32, 0.0f32), (0.0, 3.95)].iter().enumerate() {
+            let h = 0.55 + f.r(row as f32 * 3.0 + k as f32) * 0.18;
+            let c = shade(leaf, 0.9 + 0.16 * f.r(row as f32 + k as f32 * 7.0));
+            m.box_tapered(f.at((x0 + x1) * 0.5, h * 0.5, *z), Vec3::new((x1 - x0) * 0.5, h * 0.5, 0.36), 0.62, rgb(c));
+        }
+        // open bolls on top and down the sides (normals up so they stay bright)
+        let n = if v == 1 { 4 } else { 11 };
+        for k in 0..n {
+            let x = -3.7 + 7.4 * (k as f32 + f.r(k as f32 + row as f32 * 13.0) * 0.8) / n as f32;
+            let side = (f.r(k as f32 * 3.1 + row as f32) - 0.5) * 0.5;
+            let y = 0.5 + f.r(k as f32 * 1.9 + row as f32 * 5.0) * 0.22 - side.abs() * 0.3;
+            let b = Vec3::new(x, y, z + side);
+            let r = 0.13;
+            m.tri_n(f.p_v(b + Vec3::new(-r, 0.0, 0.0)), f.p_v(b + Vec3::new(r, 0.0, 0.0)), f.p_v(b + Vec3::new(0.0, r * 1.4, 0.0)), Vec3::Y, rgb(white));
+            m.tri_n(f.p_v(b + Vec3::new(0.0, 0.0, -r)), f.p_v(b + Vec3::new(0.0, 0.0, r)), f.p_v(b + Vec3::new(0.0, r * 1.4, 0.0)), Vec3::Y, rgb(white));
+        }
+        if v == 1 {
+            for k in 0..3 {
+                let x = -3.0 + 6.0 * f.r(k as f32 * 5.7 + row as f32 * 2.0);
+                let b = Vec3::new(x, 0.62, *z);
+                let c = if k % 2 == 0 { [0.98, 0.92, 0.72] } else { [0.96, 0.74, 0.80] };
+                m.tri_n(f.p_v(b + Vec3::new(-0.12, 0.0, 0.0)), f.p_v(b + Vec3::new(0.12, 0.0, 0.0)), f.p_v(b + Vec3::new(0.0, 0.16, 0.0)), Vec3::Y, rgb(c));
+            }
+        }
+    }
+    let base = f.pos.y;
+    m.sway_since(mk, move |q| ((q.y - base) / 0.8).clamp(0.0, 1.0) * 0.25);
+    if v == 2 {
+        // the day's picking: a soft white heap and a few full sacks
+        m.blob(f.at(5.2, 0.35, 0.0), Vec3::new(1.3, 0.75, 1.1), 3, 8, rgb(white));
+        m.blob(f.at(5.6, 0.55, 0.6), Vec3::new(0.7, 0.6, 0.6), 2, 7, rgb(shade(white, 0.97)));
+        for (k, (x, z)) in [(4.6f32, -1.6f32), (5.5, -1.5), (6.4, -1.2)].iter().enumerate() {
+            m.bevel_box(f.atr(*x, 0.4, *z, Quat::from_rotation_y(k as f32 * 0.4)), Vec3::new(0.32, 0.4, 0.28), 0.12, rgb([0.92, 0.88, 0.80]));
+        }
+    }
+}
+
+/// Baobab: a vast bottle-shaped trunk, smooth and grey, with a crown of short twisting
+/// branches (variant 1: bare, dry season)
+fn baobab(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let bark = shade(style.trunk, 0.95 + 0.1 * f.r(2.0));
+    let segs = 10;
+    m.frustum(f.at(0.0, 0.6, 0.0), 1.85, 1.95, 0.6, segs, rgb(shade(bark, 0.92)), rgb(bark));
+    m.frustum(f.at(0.0, 2.6, 0.0), 1.95, 1.55, 1.4, segs, rgb(bark), rgb(bark));
+    m.frustum(f.at(0.0, 4.9, 0.0), 1.55, 1.0, 0.9, segs, rgb(shade(bark, 1.04)), rgb(bark));
+    m.frustum(f.at(0.0, 6.2, 0.0), 1.0, 0.7, 0.4, segs, rgb(shade(bark, 1.06)), rgb(bark));
+    let leafy = p.variant % 2 == 0;
+    let mk = m.mark();
+    for k in 0..7 {
+        let a = k as f32 / 7.0 * TAU + f.r(k as f32) * 0.6;
+        let (s, c) = a.sin_cos();
+        let root = Vec3::new(c * 0.45, 6.4, s * 0.45);
+        let mid = Vec3::new(c * 2.0, 7.6 + f.r(k as f32 + 9.0) * 0.6, s * 2.0);
+        let tip = Vec3::new(c * 3.2 + s * 0.6, 8.6 + f.r(k as f32 + 3.0) * 0.9, s * 3.2 - c * 0.6);
+        m.beam(f.p_v(root), f.p_v(mid), 0.32, rgb(bark));
+        m.beam(f.p_v(mid), f.p_v(tip), 0.18, rgb(shade(bark, 1.05)));
+        let tip2 = Vec3::new(c * 2.6 - s * 0.8, 9.0, s * 2.6 + c * 0.8);
+        m.beam(f.p_v(mid), f.p_v(tip2), 0.13, rgb(shade(bark, 1.05)));
+        if leafy {
+            let lc = leaf_c(style, k % 2, f);
+            m.blob(f.at(tip.x, tip.y + 0.2, tip.z), Vec3::new(1.2, 0.7, 1.2), 2, 6, rgb(lc));
+            m.blob(f.at(tip2.x, tip2.y + 0.2, tip2.z), Vec3::new(0.9, 0.55, 0.9), 2, 6, rgb(shade(lc, 1.06)));
+        }
+    }
+    sway_up(m, mk, f.pos.y, 7.0 * f.s, 3.0 * f.s, 0.18);
+}
+
+/// Umbrella acacia: a slim forked trunk under a wide flat crown
+fn acacia(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let bark = rgb(shade([0.42, 0.34, 0.28], 0.95 + 0.1 * f.r(1.0)));
+    let lean = (f.r(4.0) - 0.5) * 0.8;
+    let fork = Vec3::new(lean, 2.4, 0.0);
+    m.beam(f.p(0.0, 0.0, 0.0), f.p_v(fork), 0.2, bark);
+    let arms = [Vec3::new(lean + 1.6, 4.3, 0.5), Vec3::new(lean - 1.4, 4.2, -0.6), Vec3::new(lean + 0.2, 4.5, 1.4)];
+    for a in arms {
+        m.beam(f.p_v(fork), f.p_v(a), 0.12, bark);
+    }
+    let c = leaf_c(style, p.variant as usize % 2, f);
+    let mk = m.mark();
+    m.blob(f.at(lean + 0.1, 4.8, 0.2), Vec3::new(3.4, 0.5, 3.0), 2, 9, rgb(c));
+    m.blob(f.at(lean + 1.5, 4.55, 0.8), Vec3::new(1.9, 0.42, 1.7), 2, 7, rgb(shade(c, 0.92)));
+    m.blob(f.at(lean - 1.4, 4.6, -0.7), Vec3::new(1.8, 0.4, 1.6), 2, 7, rgb(shade(c, 1.06)));
+    sway_up(m, mk, f.pos.y, 4.0 * f.s, 1.5 * f.s, 0.3);
+}
+
+/// Round hut: red-brown mud walls with a painted band, a dark doorway (-Z) and a tall
+/// conical thatched roof; variant 1 is a small granary up on stones
+fn round_hut(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let thatch = [0.84, 0.72, 0.44];
+    let segs = 12;
+    if p.variant % 2 == 1 {
+        let clay = [0.80, 0.58, 0.40];
+        for k in 0..4 {
+            let a = k as f32 * 1.57 + 0.78;
+            m.blob(f.at(a.cos() * 0.75, 0.2, a.sin() * 0.75), Vec3::new(0.3, 0.25, 0.3), 2, 5, rgb(STONE));
+        }
+        m.frustum(f.at(0.0, 1.25, 0.0), 0.95, 1.1, 0.8, segs, rgb(clay), rgb(clay));
+        m.frustum(f.at(0.0, 2.6, 0.0), 1.45, 0.0, 0.6, segs, rgb(thatch), rgb(shade(thatch, 0.6)));
+        m.beam(f.p(0.0, 3.1, 0.0), f.p(0.0, 3.5, 0.0), 0.07, rgb([0.45, 0.34, 0.24]));
+        return;
+    }
+    let mud = [[0.74, 0.46, 0.32], [0.80, 0.56, 0.38], [0.70, 0.50, 0.38]][(f.r(1.0) * 2.99) as usize];
+    let r = 2.0;
+    m.cylinder(f.at(0.0, 1.1, 0.0), r, 1.1, segs, rgb(mud), rgb(mud));
+    // painted band: white and terracotta triangles round the wall
+    let band_c = [[0.96, 0.92, 0.84], [0.62, 0.30, 0.20]];
+    for k in 0..segs * 2 {
+        let a0 = k as f32 / (segs * 2) as f32 * TAU;
+        let a1 = (k + 1) as f32 / (segs * 2) as f32 * TAU;
+        let am = (a0 + a1) * 0.5;
+        let rr = r * 1.02;
+        let (b0, b1) = (Vec3::new(a0.cos() * rr, 0.75, a0.sin() * rr), Vec3::new(a1.cos() * rr, 0.75, a1.sin() * rr));
+        let top = Vec3::new(am.cos() * rr, 1.05, am.sin() * rr);
+        face(m, &[f.p_v(b0), f.p_v(b1), f.p_v(top)], f.base.transform_vector3(Vec3::new(am.cos(), 0.0, am.sin())), rgb(band_c[k % 2]));
+    }
+    m.cube(f.at(0.0, 0.8, -r - 0.01), Vec3::new(0.42, 0.8, 0.06), rgb(DARK));
+    // the roof: a tall cone of thatch with a wide eave and a little top-knot
+    m.frustum(f.at(0.0, 3.1, 0.0), r + 0.75, 0.0, 1.2, segs, rgb(thatch), rgb(shade(thatch, 0.55)));
+    m.frustum(f.at(0.0, 4.45, 0.0), 0.28, 0.06, 0.2, 6, rgb(shade(thatch, 0.85)), rgb(thatch));
+}
+
+/// Zebu: pale humped cattle with lyre horns (variant 1 lying down, 2 darker)
+fn zebu(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let v = p.variant % 3;
+    let hide = if v == 2 { [0.56, 0.44, 0.38] } else { [0.90, 0.88, 0.84] };
+    let down = v == 1;
+    let y = if down { 0.45 } else { 0.95 };
+    if !down {
+        legs(m, f, 0.28, 0.55, 0.7, shade(hide, 0.85));
+    }
+    m.bevel_box(f.at(0.0, y, 0.0), Vec3::new(0.4, 0.34, 0.78), 0.17, rgb(hide));
+    // the hump over the shoulders and the dewlap under the neck
+    m.blob(f.at(0.0, y + 0.38, -0.42), Vec3::new(0.24, 0.24, 0.28), 2, 6, rgb(shade(hide, 0.92)));
+    let (hy, hz) = if down { (0.75, -0.95) } else { (1.15, -0.98) };
+    m.blob(f.at(0.0, hy - 0.35, hz + 0.25), Vec3::new(0.1, 0.25, 0.2), 2, 5, rgb(shade(hide, 0.95)));
+    m.bevel_box(f.at(0.0, hy, hz), Vec3::new(0.18, 0.2, 0.27), 0.07, rgb(hide));
+    m.bevel_box(f.at(0.0, hy - 0.1, hz - 0.25), Vec3::new(0.14, 0.11, 0.07), 0.04, rgb(shade(hide, 0.6)));
+    for sx in [-1.0f32, 1.0] {
+        let a = f.p(sx * 0.12, hy + 0.18, hz + 0.05);
+        let b = f.p(sx * 0.32, hy + 0.42, hz + 0.02);
+        let c = f.p(sx * 0.26, hy + 0.7, hz - 0.05);
+        m.beam(a, b, 0.06, rgb([0.86, 0.82, 0.70]));
+        m.beam(b, c, 0.045, rgb([0.40, 0.34, 0.28]));
+        m.blob(f.at(sx * 0.27, hy + 0.08, hz + 0.1), Vec3::new(0.12, 0.04, 0.06), 2, 4, rgb(hide));
+    }
+    let mk = m.mark();
+    m.beam(f.p(0.0, y + 0.25, 0.78), f.p(0.05, y - 0.35, 0.88), 0.04, rgb(hide));
+    sway_up(m, mk, f.pos.y + (y + 0.25) * f.s, -10.0, 1.0, 0.0);
 }
 
 /// Village church: white walls with brick trim, red roof, a front tower with a green
@@ -2651,6 +2898,8 @@ pub fn catalogue_kinds(b: Biome) -> Vec<(PropKind, u8)> {
         Biome::Coast => &[(Palm, 0), (Lighthouse, 0), (BeachUmbrella, 0), (BeachUmbrella, 1), (Boat, 0), (Boat, 1), (Cottage, 2), (Sheep, 0)],
         Biome::Forest => &[(TallTree, 0), (TallTree, 1), (Spruce, 0), (Spruce, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (Deer, 0)],
         Biome::Poland => &[(Oak, 0), (StorkNest, 0), (StorkNest, 1), (Shrine, 0), (WheatField, 0), (Cottage, 0), (Cottage, 1), (Barn, 0), (Windmill, 0), (Church, 0), (WeddingGate, 0), (Cow, 0)],
+        Biome::RiceTerraces => &[(RicePaddy, 0), (RicePaddy, 1), (RicePaddy, 2), (BahayKubo, 2), (Carabao, 0), (Banana, 0), (Palm, 0)],
+        Biome::CottonSavanna => &[(CottonField, 0), (CottonField, 1), (CottonField, 2), (Baobab, 0), (Baobab, 1), (Acacia, 0), (RoundHut, 0), (RoundHut, 1), (Zebu, 0), (Zebu, 1), (Zebu, 2)],
         Biome::Philippines => &[(Palm, 0), (Banana, 0), (BahayKubo, 0), (BahayKubo, 1), (Carabao, 0), (Carabao, 1), (Jeepney, 0), (Jeepney, 1), (Jeepney, 2), (Church, 1)],
         Biome::Taiga => &[(SnowSpruce, 0), (SnowSpruce, 1), (SnowPine, 0), (SnowPine, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (FrozenPond, 0), (Reindeer, 0), (Reindeer, 1), (Campfire, 1), (Campfire, 3)],
     };

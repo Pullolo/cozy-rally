@@ -20,10 +20,17 @@ pub enum Biome {
     /// Philippine province: lush green hills with rice terraces, coconut palms and banana
     /// plants, bahay kubo huts, carabao, jeepneys, a baroque stone church
     Philippines,
+    /// Mountain rice terraces (in the spirit of Banaue): whole hillsides cut into steps of
+    /// paddies, water mirroring the sky between rows of rice, Ifugao huts, morning mist
+    RiceTerraces,
+    /// West African cotton country (Sahel savanna): red laterite tracks between fields of
+    /// white cotton, baobabs and flat-topped acacias, round mud huts with conical thatch,
+    /// zebu herds, granite domes on the horizon, a warm dusty light
+    CottonSavanna,
 }
 
 /// Random-biome picks (`seed % 5`) only draw from the first five so old seeds keep their biome.
-pub const ALL_BIOMES: [Biome; 9] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines];
+pub const ALL_BIOMES: [Biome; 11] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines, Biome::RiceTerraces, Biome::CottonSavanna];
 
 #[derive(Clone, Debug)]
 pub struct BiomeStyle {
@@ -282,6 +289,58 @@ impl Biome {
                 hill_freq: 1.0 / 230.0,
                 has_water: true,
                 tree_density: 0.9,
+            },
+            Biome::RiceTerraces => BiomeStyle {
+                name: "Rice Terraces",
+                // soft mountain light, mist in the valleys, every green there is
+                sky_top: [0.34, 0.58, 0.88],
+                sky_horizon: [0.84, 0.92, 0.94],
+                fog: [0.82, 0.90, 0.90],
+                fog_density: 0.0042,
+                sun_dir: [-0.4, 0.7, -0.45],
+                sun_color: [1.08, 1.0, 0.86],
+                ambient: [0.46, 0.54, 0.54],
+                ground_a: [0.36, 0.66, 0.24],
+                ground_b: [0.52, 0.78, 0.30],
+                cliff: [0.46, 0.44, 0.38],
+                road: [0.56, 0.46, 0.36],
+                road_edge: [0.66, 0.56, 0.42],
+                shoulder: [0.50, 0.58, 0.30],
+                water: [0.46, 0.68, 0.76],
+                leaves: [[0.24, 0.56, 0.24], [0.36, 0.68, 0.26], [0.95, 0.85, 0.45]],
+                trunk: [0.44, 0.34, 0.26],
+                road_surface: Surface::Dirt,
+                offroad_surface: Surface::Grass,
+                hill_amp: 62.0,
+                hill_freq: 1.0 / 230.0,
+                has_water: false,
+                tree_density: 0.35,
+            },
+            Biome::CottonSavanna => BiomeStyle {
+                name: "Cotton Savanna",
+                // a big warm sky, dust haze on the horizon, golden grass and red earth
+                sky_top: [0.32, 0.56, 0.90],
+                sky_horizon: [0.94, 0.88, 0.76],
+                fog: [0.93, 0.86, 0.74],
+                fog_density: 0.0026,
+                sun_dir: [-0.55, 0.62, -0.25],
+                sun_color: [1.14, 1.0, 0.82],
+                ambient: [0.50, 0.46, 0.44],
+                ground_a: [0.78, 0.68, 0.40],
+                ground_b: [0.56, 0.56, 0.32],
+                cliff: [0.70, 0.64, 0.62],
+                road: [0.68, 0.42, 0.30],
+                road_edge: [0.76, 0.50, 0.36],
+                shoulder: [0.72, 0.54, 0.38],
+                water: [0.40, 0.52, 0.50],
+                leaves: [[0.42, 0.56, 0.24], [0.54, 0.64, 0.30], [0.74, 0.68, 0.34]],
+                trunk: [0.58, 0.50, 0.44],
+                road_surface: Surface::Dirt,
+                offroad_surface: Surface::Grass,
+                hill_amp: 14.0,
+                hill_freq: 1.0 / 320.0,
+                has_water: false,
+                tree_density: 0.3,
             },
         }
     }

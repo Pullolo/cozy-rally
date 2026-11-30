@@ -270,6 +270,28 @@ pub fn specials() -> Vec<SpecialDef> {
             )
         },
         SpecialDef {
+            look: Look::Golden,
+            finish: FinishScene::Viewpoint,
+            avenues: Vec::new(),
+            moments: vec![postcard(0.45, PropKind::BahayKubo, "Huts above the paddies"), fireworks(&["SALAMAT!", "♥"])],
+            variations: vec![(Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Clear)), (Look::Day, Fixed(Overcast))],
+            ..base(
+                stage("sp-stairway", "Stairway to Heaven", "Climb the old mountain road through the rice terraces.", 9419, Biome::RiceTerraces, 3.5, 0, SurfaceMode::BiomeDefault, Fixed(Clear), EventKind::TimeTrial),
+                "Whole mountainsides carved into steps of paddies, two thousand years old, the water in them mirroring the sky. Take the red dirt road up through the terraces at golden hour, past the huts on their stilts and the carabao in the fields, to the viewpoint at the top.",
+            )
+        },
+        SpecialDef {
+            look: Look::Golden,
+            finish: FinishScene::Bonfires,
+            avenues: Vec::new(),
+            moments: vec![postcard(0.5, PropKind::Baobab, "The great baobab"), fireworks(&["HARVEST", "♥"])],
+            variations: vec![(Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Clear)), (Look::Sunset, Fixed(Clear))],
+            ..base(
+                stage("sp-baobab", "Baobab Road", "Race the sunset down the red road to the harvest feast.", 5521, Biome::CottonSavanna, 4.0, 0, SurfaceMode::BiomeDefault, Fixed(Clear), EventKind::TimeTrial),
+                "Cotton harvest in the savanna: the fields are white, the picked cotton is heaped by the rows and tonight the village celebrates. Drive the red laterite road past the baobabs and the zebu herds, and get to the feast fires before the sun goes down.",
+            )
+        },
+        SpecialDef {
             variations: vec![(Look::Day, Storm)],
             ..base(
                 stage("sp-monsoon", "Monsoon Dash", "Get home before the monsoon breaks.", 9307, Biome::Philippines, 5.0, 1, SurfaceMode::BiomeDefault, Storm, EventKind::TimeTrial),
@@ -652,7 +674,9 @@ pub(crate) fn dress_track(t: &mut Track, id: &str) {
 
     t.props.retain(|p| {
         let q = Vec2::new(p.pos.x, p.pos.z);
-        !clear.iter().any(|(c, r)| c.distance(q) < *r + p.radius.max(0.4))
+        // field strips and paddies are wide: clear them by their footprint
+        let reach = if matches!(p.kind, PropKind::CottonField | PropKind::RicePaddy) { 4.5 } else { p.radius.max(0.4) };
+        !clear.iter().any(|(c, r)| c.distance(q) < *r + reach)
     });
     // props standing on a levelled pad follow the new ground
     t.props.extend(added);

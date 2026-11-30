@@ -63,12 +63,20 @@ fn smooth_closed(v: &mut [f32], radius: usize, passes: usize) {
     }
 }
 
-type CacheKey = (usize, usize, u32, u32, u32);
+type CacheKey = (usize, u32, u64);
 static CACHE: Mutex<Vec<(CacheKey, Arc<RacingLine>)>> = Mutex::new(Vec::new());
 
+/// Identifies a track by its content: every sample's position and width (FNV-1a). Not by
+/// address: a freed track's memory gets reused, and different tracks of the same length all
+/// start at the origin, so an address-based key handed out another track's line.
 fn key_of(track: &Track) -> CacheKey {
-    let p0 = track.samples.first().map(|s| s.pos).unwrap_or(Vec3::ZERO);
-    (track.samples.as_ptr() as usize, track.samples.len(), track.length.to_bits(), p0.x.to_bits(), p0.z.to_bits())
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for s in &track.samples {
+        for v in [s.pos.x, s.pos.y, s.pos.z, s.half_width] {
+            h = (h ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    (track.samples.len(), track.length.to_bits(), h)
 }
 
 impl RacingLine {

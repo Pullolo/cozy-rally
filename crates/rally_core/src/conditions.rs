@@ -71,6 +71,10 @@ pub fn generate(inp: &ConditionsInput) -> (StageConditions, Vec<(f32, f32, Weath
         Biome::Poland => 0.15,
         // humid: a few clouds, quick tropical showers
         Biome::Philippines => 0.25,
+        // mountain mornings: mist and passing clouds
+        Biome::RiceTerraces => 0.3,
+        // dry season: big clear skies, the odd towering cloud
+        Biome::CottonSavanna => 0.1,
     };
     let base_wind = match inp.biome {
         Biome::Coast => rng.range(4.0, 6.5),

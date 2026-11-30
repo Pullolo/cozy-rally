@@ -19,6 +19,12 @@ pub const SHOULDER: f32 = 2.5;
 pub const BLEND: f32 = 26.0;
 pub const TERRAIN_CELL: f32 = 2.5;
 
+/// Terrain grid spacing for a biome: the rice terraces need a finer grid, or their ~2.6 m
+/// steps break up into jagged blocks instead of following the contours
+pub fn terrain_cell(biome: Biome) -> f32 {
+    if biome == Biome::RiceTerraces { 1.25 } else { TERRAIN_CELL }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TrackParams {
     pub seed: u64,
@@ -292,6 +298,24 @@ pub enum PropKind {
     Jeepney,
     /// Banana plant
     Banana,
+    // --- Rice Terraces
+    /// A paddy on a terrace: water mirroring the sky between rows of rice (~7 x 4 m * scale,
+    /// long side along local X = along the contour). Variant 0 young green rice, 1 tall,
+    /// 2 golden and ripe
+    RicePaddy,
+    // --- Cotton Savanna
+    /// A strip of a cotton field (~8 x 6 m * scale, rows along local X): four rows of bushes
+    /// with open white bolls. Variant 0 in full bloom, 1 still greener, 2 with picked cotton
+    /// heaped at the end of the rows
+    CottonField,
+    /// Baobab: a huge bottle-shaped grey trunk with short stubby branches (~11 m at scale 1)
+    Baobab,
+    /// Flat-topped umbrella acacia (~7 m at scale 1)
+    Acacia,
+    /// Round mud hut with a conical thatched roof; variant 1 is a small granary on stones
+    RoundHut,
+    /// Zebu: humped cattle with long horns (variant 1 lying down chewing, 2 darker)
+    Zebu,
 }
 
 /// Lamp head position on a `PropKind::LampPost` in prop-local metres (before scale)
@@ -542,8 +566,58 @@ fn natural_height(style: &BiomeStyle, biome: Biome, seed: u32, x: f32, z: f32) -
             let terr = (h / step).floor() * step + smoothstep(0.82, 1.0, (h / step).fract()) * step;
             h + (terr - h) * zone * 0.92 + detail * (1.0 - zone)
         }
+        Biome::RiceTerraces => {
+            // steep green mountains cut into terraces almost everywhere: ~2.4 m steps with
+            // flat paddies and short steep walls (a few wild slopes are left uncut)
+            let m = noise::ridged(x * f * 0.8, z * f * 0.8, 3, seed + 71) * style.hill_amp * 0.75;
+            let h = base * 0.7 + m;
+            let cut = smoothstep(-0.35, -0.1, noise::fbm(x * f * 0.5, z * f * 0.5, 2, seed + 79));
+            h + (terrace_steps(h) - h) * cut + detail * 0.3 * (1.0 - cut)
+        }
+        Biome::CottonSavanna => {
+            // a wide flat plain with long low swells; now and then a smooth granite dome
+            // (inselberg) rises out of it
+            let swell = noise::fbm(x * f * 0.5, z * f * 0.5, 2, seed + 83) * style.hill_amp * 0.6;
+            let dome = smoothstep(0.36, 0.72, noise::fbm(x * f * 1.3, z * f * 1.3, 2, seed + 89));
+            base * 0.5 + swell + dome * dome * style.hill_amp * 1.8 + detail * 0.5
+        }
         _ => base + detail,
     }
+}
+
+/// Cotton Savanna fields: the land is cut into rectangular parcels (~44 x 32 m) on a grid
+/// turned by a per-track angle; about half are cotton, with ~2.5 m paths between them.
+/// Returns the row direction and the distance to the parcel's path edge (> 0 inside a field).
+/// Shared by the prop placement (track.rs) and the ground painter (scene.rs).
+pub fn cotton_parcel(seed: u32, x: f32, z: f32) -> Option<(Vec2, f32)> {
+    let (dir, (cw, ch)) = cotton_grid(seed);
+    let u = x * dir.x + z * dir.y;
+    let v = -x * dir.y + z * dir.x;
+    let (iu, iv) = ((u / cw).floor(), (v / ch).floor());
+    let h = noise::value2(iu * 1.37 + 0.5, iv * 2.11 + 0.5, seed ^ 0xc0770);
+    if h < -0.05 {
+        return None;
+    }
+    let (lu, lv) = (u - iu * cw, v - iv * ch);
+    let edge = (lu.min(cw - lu) - 2.0).min(lv.min(ch - lv) - 1.0);
+    if edge <= 0.0 {
+        return None;
+    }
+    Some((dir, edge))
+}
+
+/// The parcel grid of `cotton_parcel`: row direction (unit, XZ) and parcel size (along, across)
+pub fn cotton_grid(seed: u32) -> (Vec2, (f32, f32)) {
+    let a = (seed % 628) as f32 * 0.005;
+    (Vec2::new(a.cos(), a.sin()), (44.0, 32.0))
+}
+
+/// Rice terraces: heights snapped into ~2.4 m steps with flat tops and short steep walls
+fn terrace_steps(h: f32) -> f32 {
+    // walls take half of each step: on the 2.5 m terrain grid narrower walls break up into
+    // jagged blocks, wider ones follow the contour in smooth bands
+    let step = 2.6;
+    (h / step).floor() * step + smoothstep(0.5, 1.0, (h / step).fract()) * step
 }
 
 /// Plowed snowbank beside a taiga road: extra height `d` metres beyond the paved verge
@@ -689,15 +763,16 @@ impl Track {
         let margin = 170.0;
         min -= Vec2::splat(margin);
         max += Vec2::splat(margin);
-        let nx = ((max.x - min.x) / TERRAIN_CELL).ceil() as usize + 1;
-        let nz = ((max.y - min.y) / TERRAIN_CELL).ceil() as usize + 1;
-        let mut hf = Heightfield::new(min, TERRAIN_CELL, nx, nz);
+        let cell = terrain_cell(biome);
+        let nx = ((max.x - min.x) / cell).ceil() as usize + 1;
+        let nz = ((max.y - min.y) / cell).ceil() as usize + 1;
+        let mut hf = Heightfield::new(min, cell, nx, nz);
         let road_zone = BLEND + half_w_base + 1.5 + SHOULDER;
         let mut candidates: Vec<(usize, f32)> = Vec::with_capacity(64);
         for iz in 0..nz {
             for ix in 0..nx {
-                let x = min.x + ix as f32 * TERRAIN_CELL;
-                let z = min.y + iz as f32 * TERRAIN_CELL;
+                let x = min.x + ix as f32 * cell;
+                let z = min.y + iz as f32 * cell;
                 let nat = natural_height(&style, biome, noise_seed, x, z);
                 let q = Vec2::new(x, z);
                 candidates.clear();
@@ -1427,19 +1502,20 @@ impl Track {
         min -= Vec2::splat(margin);
         max += Vec2::splat(margin);
         let road_dist = crate::corridor::RoadDistanceField::build(&pts, min, max, 10.0, 600.0);
-        let nx = ((max.x - min.x) / TERRAIN_CELL).ceil() as usize + 1;
-        let nz = ((max.y - min.y) / TERRAIN_CELL).ceil() as usize + 1;
-        let mut hf = Heightfield::new(min, TERRAIN_CELL, nx, nz);
+        let cell = terrain_cell(biome);
+        let nx = ((max.x - min.x) / cell).ceil() as usize + 1;
+        let nz = ((max.y - min.y) / cell).ceil() as usize + 1;
+        let mut hf = Heightfield::new(min, cell, nx, nz);
         let cs = 4usize;
         let (cnx, cnz) = (nx / cs + 2, nz / cs + 2);
-        let coarse: Vec<f32> = (0..cnx * cnz).map(|k| nat(min.x + ((k % cnx) * cs) as f32 * TERRAIN_CELL, min.y + ((k / cnx) * cs) as f32 * TERRAIN_CELL) * amp).collect();
+        let coarse: Vec<f32> = (0..cnx * cnz).map(|k| nat(min.x + ((k % cnx) * cs) as f32 * cell, min.y + ((k / cnx) * cs) as f32 * cell) * amp).collect();
         let max_runoff = 34.0;
         let road_zone = BLEND + half_w_base + SHOULDER + max_runoff;
         let mut candidates: Vec<(usize, f32)> = Vec::with_capacity(96);
         for iz in 0..nz {
             for ix in 0..nx {
-                let x = min.x + ix as f32 * TERRAIN_CELL;
-                let z = min.y + iz as f32 * TERRAIN_CELL;
+                let x = min.x + ix as f32 * cell;
+                let z = min.y + iz as f32 * cell;
                 let dist = road_dist.at(x, z);
                 let id = hf.idx(ix, iz);
                 if dist > STAGE_TERRAIN_CORRIDOR {
@@ -1448,7 +1524,9 @@ impl Track {
                     let c = |a: usize, b: usize| coarse[b.min(cnz - 1) * cnx + a.min(cnx - 1)];
                     let h0 = c(cx, cz) + (c(cx + 1, cz) - c(cx, cz)) * fx;
                     let h1 = c(cx, cz + 1) + (c(cx + 1, cz + 1) - c(cx, cz + 1)) * fx;
-                    hf.heights[id] = h0 + (h1 - h0) * fz;
+                    // rice terraces: the coarse far terrain is stepped again (else the 10 m
+                    // grid would smooth the terraces into plain slopes)
+                    hf.heights[id] = if biome == Biome::RiceTerraces { terrace_steps(h0 + (h1 - h0) * fz) } else { h0 + (h1 - h0) * fz };
                     continue;
                 }
                 let nat_h = nat(x, z) * amp;
@@ -1937,9 +2015,10 @@ impl Track {
         min -= Vec2::splat(margin);
         max += Vec2::splat(margin);
         let road_dist = crate::corridor::RoadDistanceField::build(&pts, min, max, 10.0, 600.0);
-        let nx = ((max.x - min.x) / TERRAIN_CELL).ceil() as usize + 1;
-        let nz = ((max.y - min.y) / TERRAIN_CELL).ceil() as usize + 1;
-        let mut hf = Heightfield::new(min, TERRAIN_CELL, nx, nz);
+        let cell = terrain_cell(biome);
+        let nx = ((max.x - min.x) / cell).ceil() as usize + 1;
+        let nz = ((max.y - min.y) / cell).ceil() as usize + 1;
+        let mut hf = Heightfield::new(min, cell, nx, nz);
         // coarse natural heights every 4 cells (10 m)
         let cs = 4usize;
         let cnx = nx / cs + 2;
@@ -1947,15 +2026,15 @@ impl Track {
         let coarse: Vec<f32> = (0..cnx * cnz)
             .map(|k| {
                 let (cx, cz) = (k % cnx, k / cnx);
-                nat(min.x + (cx * cs) as f32 * TERRAIN_CELL, min.y + (cz * cs) as f32 * TERRAIN_CELL)
+                nat(min.x + (cx * cs) as f32 * cell, min.y + (cz * cs) as f32 * cell)
             })
             .collect();
         let road_zone = BLEND + half_w_base + 1.5 + SHOULDER;
         let mut candidates: Vec<(usize, f32)> = Vec::with_capacity(64);
         for iz in 0..nz {
             for ix in 0..nx {
-                let x = min.x + ix as f32 * TERRAIN_CELL;
-                let z = min.y + iz as f32 * TERRAIN_CELL;
+                let x = min.x + ix as f32 * cell;
+                let z = min.y + iz as f32 * cell;
                 let dist = road_dist.at(x, z);
                 let id = hf.idx(ix, iz);
                 if dist > STAGE_TERRAIN_CORRIDOR {
@@ -1964,7 +2043,9 @@ impl Track {
                     let c = |a: usize, b: usize| coarse[b.min(cnz - 1) * cnx + a.min(cnx - 1)];
                     let h0 = c(cx, cz) + (c(cx + 1, cz) - c(cx, cz)) * fx;
                     let h1 = c(cx, cz + 1) + (c(cx + 1, cz + 1) - c(cx, cz + 1)) * fx;
-                    hf.heights[id] = h0 + (h1 - h0) * fz;
+                    // rice terraces: the coarse far terrain is stepped again (else the 10 m
+                    // grid would smooth the terraces into plain slopes)
+                    hf.heights[id] = if biome == Biome::RiceTerraces { terrace_steps(h0 + (h1 - h0) * fz) } else { h0 + (h1 - h0) * fz };
                     continue;
                 }
                 let nat_h = nat(x, z);
@@ -2143,6 +2224,8 @@ impl<'a> PropPlacer<'a> {
         pp.set_pieces(rng);
         pp.fences(noise_seed);
         pp.roadside(rng);
+        pp.paddies(rng);
+        pp.cotton_fields(rng);
         pp.scatter(rng, noise_seed);
         if pp.open() {
             pp.jump_crowds(rng);
@@ -2619,13 +2702,32 @@ impl<'a> PropPlacer<'a> {
                     }
                     let j = c + k * 10;
                     let lat = side * (self.edge(j) + rng.range(11.0, 15.0));
-                    let tropical = self.t.biome == Biome::Philippines;
-                    let kind = if tropical { PropKind::BahayKubo } else if rng.chance(0.85) { PropKind::Cottage } else { PropKind::Barn };
-                    // Philippine villages: huts and the odd sari-sari store
-                    let variant = if tropical { rng.chance(0.3) as u8 } else { rng.range_i(0, 3) as u8 };
+                    let tropical = matches!(self.t.biome, Biome::Philippines | Biome::RiceTerraces);
+                    let savanna = self.t.biome == Biome::CottonSavanna;
+                    let kind = if tropical {
+                        PropKind::BahayKubo
+                    } else if savanna {
+                        PropKind::RoundHut
+                    } else if rng.chance(0.85) {
+                        PropKind::Cottage
+                    } else {
+                        PropKind::Barn
+                    };
+                    // Philippine villages: huts and the odd sari-sari store; savanna villages:
+                    // round huts and granaries
+                    let variant = if self.t.biome == Biome::RiceTerraces {
+                        2
+                    } else if tropical {
+                        rng.chance(0.3) as u8
+                    } else if savanna {
+                        rng.chance(0.3) as u8
+                    } else {
+                        rng.range_i(0, 3) as u8
+                    };
                     let r = match kind {
                         PropKind::Cottage => 3.6,
                         PropKind::BahayKubo => 3.2,
+                        PropKind::RoundHut => 2.8,
                         _ => 4.6,
                     };
                     if self.beside_facing(kind, j, lat, rng.range(-2.0, 2.0), r, variant) {
@@ -2642,6 +2744,18 @@ impl<'a> PropPlacer<'a> {
                                 if self.clearance(q) > 3.5 {
                                     self.push(PropKind::Jeepney, q, yaw_facing(self.fwd(j)), 1.0, 1.6, rng.range_i(0, 4) as u8);
                                 }
+                            }
+                            continue;
+                        }
+                        if savanna {
+                            // shade trees in the yard, a zebu resting by the hut
+                            let q = self.beside(j, side * (self.edge(j) + 8.0), rng.range(-6.0, 6.0));
+                            if self.clearance(q) > 5.5 {
+                                self.push(PropKind::Acacia, q, rng.range(0.0, 6.28), rng.range(0.8, 1.1), 0.3, 0);
+                            }
+                            if rng.chance(0.4) {
+                                let q = self.beside(j, side * (self.edge(j) + 5.5), rng.range(-5.0, 5.0));
+                                self.push(PropKind::Zebu, q, rng.range(0.0, 6.28), rng.range(0.9, 1.05), 0.0, rng.range_i(0, 3) as u8);
                             }
                             continue;
                         }
@@ -3184,6 +3298,39 @@ impl<'a> PropPlacer<'a> {
                     self.around(rng, c, Banana, 2, 5.0, 8.0, 0.3, (0.8, 1.2), 10.0);
                     self.around(rng, c, Palm, 2, 9.0, 14.0, 0.45, (0.9, 1.3), 12.0);
                 }
+                (Biome::RiceTerraces, 0) | (Biome::RiceTerraces, 2) => {
+                    // an Ifugao hut above the paddies, a carabao, banana plants
+                    self.push(BahayKubo, c, face, 1.0, 3.0, 2);
+                    self.around(rng, c, Carabao, 2, 7.0, 12.0, 0.0, (0.9, 1.1), 10.0);
+                    self.around(rng, c, Banana, 2, 4.5, 7.0, 0.3, (0.8, 1.1), 10.0);
+                }
+                (Biome::RiceTerraces, _) => {
+                    // two huts and a granary together on a terrace
+                    self.push(BahayKubo, c, face, 1.0, 3.0, 2);
+                    self.around(rng, c, BahayKubo, 1, 7.0, 9.0, 2.8, (0.8, 0.9), 12.0);
+                    self.around(rng, c, Carabao, 1, 8.0, 12.0, 0.0, (0.9, 1.1), 10.0);
+                }
+                (Biome::CottonSavanna, 0) => {
+                    // a family compound: round huts, a granary, zebu under an acacia
+                    self.push(RoundHut, c, face, 1.1, 3.0, 0);
+                    self.around(rng, c, RoundHut, 2, 6.5, 9.0, 2.6, (0.8, 1.0), 12.0);
+                    self.around(rng, c, RoundHut, 1, 5.0, 7.0, 1.4, (1.0, 1.0), 12.0);
+                    self.around(rng, c, Acacia, 1, 9.0, 13.0, 0.3, (0.9, 1.2), 12.0);
+                    self.around(rng, c, Zebu, 2, 9.0, 14.0, 0.0, (0.9, 1.05), 12.0);
+                }
+                (Biome::CottonSavanna, 1) => {
+                    // a giant old baobab, the herd resting in its shade
+                    self.push(Baobab, c, face, 1.35, 2.4, v);
+                    self.around(rng, c, Zebu, 4, 6.0, 12.0, 0.0, (0.9, 1.05), 12.0);
+                    self.around(rng, c, Acacia, 1, 12.0, 16.0, 0.3, (0.8, 1.1), 14.0);
+                }
+                (Biome::CottonSavanna, _) => {
+                    // harvest time: picked cotton heaped by the field, a granary, a baobab
+                    self.push(CottonField, c, face, 1.0, 0.0, 2);
+                    self.around(rng, c, CottonField, 2, 7.0, 9.0, 0.0, (1.0, 1.0), 10.0);
+                    self.around(rng, c, RoundHut, 1, 8.0, 11.0, 1.4, (1.0, 1.0), 12.0);
+                    self.around(rng, c, Baobab, 1, 12.0, 16.0, 1.6, (0.9, 1.1), 14.0);
+                }
                 (Biome::Forest, _) => {
                     // timber yard in a clearing
                     self.push(LogPile, c, face, 1.4, 2.4, v);
@@ -3224,7 +3371,7 @@ impl<'a> PropPlacer<'a> {
     fn fences(&mut self, noise_seed: u32) {
         let biome = self.t.biome;
         // no ranch fences in the desert or the deep forest
-        if matches!(biome, Biome::Desert | Biome::Forest | Biome::Taiga) {
+        if matches!(biome, Biome::Desert | Biome::Forest | Biome::Taiga | Biome::RiceTerraces | Biome::CottonSavanna) {
             return;
         }
         let n = self.n() as isize;
@@ -3244,6 +3391,122 @@ impl<'a> PropPlacer<'a> {
                 }
             }
             i += 2;
+        }
+    }
+
+    /// Rice terraces: paddies on the flat terrace steps, laid along the contour. They come
+    /// first so the trees and grass scatter keeps off them.
+    fn paddies(&mut self, rng: &mut Rng) {
+        if self.t.biome != Biome::RiceTerraces {
+            return;
+        }
+        let t = self.t;
+        let hf = &t.terrain;
+        let size = hf.size();
+        let spacing = 7.0;
+        let (gx, gz) = ((size.x / spacing) as i32, (size.y / spacing) as i32);
+        let band = if self.open() { 110.0 } else { 160.0 };
+        for iz in 0..gz {
+            for ix in 0..gx {
+                let x = hf.origin.x + (ix as f32 + rng.range(0.3, 0.7)) * spacing;
+                let z = hf.origin.y + (iz as f32 + rng.range(0.3, 0.7)) * spacing;
+                if t.road_distance(x, z) > band {
+                    continue;
+                }
+                let (y, n) = hf.sample(x, z);
+                if n.y < 0.995 {
+                    continue;
+                }
+                let q = t.query(Vec3::new(x, y, z), None);
+                if q.dist < t.samples[q.index].half_width + SHOULDER + 3.0 {
+                    continue;
+                }
+                // the contour: across the slope of the surrounding hillside
+                let d = 6.0;
+                let gx_ = hf.height(x + d, z) - hf.height(x - d, z);
+                let gz_ = hf.height(x, z + d) - hf.height(x, z - d);
+                let grad = Vec3::new(gx_, 0.0, gz_);
+                let along = if grad.length() > 0.05 { Vec3::new(-grad.z, 0.0, grad.x).normalize() } else { Vec3::X };
+                // the whole paddy has to sit on this one flat step
+                let ok = [-3.0f32, 3.0].iter().all(|k| {
+                    let p = Vec3::new(x, 0.0, z) + along * *k;
+                    (hf.height(p.x, p.z) - y).abs() < 0.12
+                });
+                if !ok || self.blocked(Vec3::new(x, y, z), 3.0) || !rng.chance(0.85) {
+                    continue;
+                }
+                // mostly young green rice; ripe golden patches together, from a slow noise
+                let ripe = noise::value2(x * 0.01, z * 0.01, 4242) > 0.35;
+                let variant = if ripe { 2 } else if rng.chance(0.4) { 1 } else { 0 };
+                self.push(PropKind::RicePaddy, Vec3::new(x, y + 0.04, z), yaw_along(along), rng.range(0.85, 1.05), 0.0, variant);
+            }
+        }
+    }
+
+    /// Cotton Savanna: cotton fields filling the parcels near the road (`cotton_parcel`), laid
+    /// in strips along the parcel grid so the rows run on from strip to strip. Like the
+    /// paddies they come before the scatter, which keeps off the fields.
+    fn cotton_fields(&mut self, rng: &mut Rng) {
+        if self.t.biome != Biome::CottonSavanna {
+            return;
+        }
+        let t = self.t;
+        let seed = t.params.seed as u32;
+        let hf = &t.terrain;
+        let size = hf.size();
+        let band = if self.open() { 52.0 } else { 70.0 };
+        let (du, (cw, ch)) = cotton_grid(seed);
+        let dv = Vec2::new(-du.y, du.x);
+        // the heightfield's corners in parcel coordinates bound the parcels
+        let corners = [hf.origin, hf.origin + Vec2::new(size.x, 0.0), hf.origin + Vec2::new(0.0, size.y), hf.origin + size];
+        let (mut u0, mut u1, mut v0, mut v1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for c in corners {
+            let (u, v) = (c.dot(du), c.dot(dv));
+            u0 = u0.min(u);
+            u1 = u1.max(u);
+            v0 = v0.min(v);
+            v1 = v1.max(v);
+        }
+        // each parcel holds 5 x 5 strips of 8 x 6 m, with paths round the edge
+        let (su, sv) = (8.0, 6.0);
+        let yaw = yaw_along(Vec3::new(du.x, 0.0, du.y));
+        for iv in (v0 / ch).floor() as i32..=(v1 / ch).ceil() as i32 {
+            for iu in (u0 / cw).floor() as i32..=(u1 / cw).ceil() as i32 {
+                let centre = du * ((iu as f32 + 0.5) * cw) + dv * ((iv as f32 + 0.5) * ch);
+                if cotton_parcel(seed, centre.x, centre.y).is_none() || t.road_distance(centre.x, centre.y) > band + 30.0 {
+                    continue;
+                }
+                // whole fields bloom together (slow noise)
+                let green = noise::value2(centre.x * 0.006, centre.y * 0.006, seed ^ 0x9a1) > 0.45;
+                for j in 0..5 {
+                    for k in 0..5 {
+                        let p2 = du * (iu as f32 * cw + (cw - 5.0 * su) * 0.5 + su * (k as f32 + 0.5)) + dv * (iv as f32 * ch + (ch - 5.0 * sv) * 0.5 + sv * (j as f32 + 0.5));
+                        let (x, z) = (p2.x, p2.y);
+                        if x < hf.origin.x + 4.0 || z < hf.origin.y + 4.0 || x > hf.origin.x + size.x - 4.0 || z > hf.origin.y + size.y - 4.0 {
+                            continue;
+                        }
+                        if t.road_distance(x, z) > band {
+                            continue;
+                        }
+                        let y = hf.height(x, z);
+                        let p = Vec3::new(x, y, z);
+                        if self.clearance(p) < 4.5 || self.blocked(p, 4.0) {
+                            continue;
+                        }
+                        // fairly flat under the whole strip
+                        let flat = [(-3.8f32, -2.6f32), (3.8, -2.6), (-3.8, 2.6), (3.8, 2.6)].iter().all(|(a, b)| {
+                            let q = p2 + du * *a + dv * *b;
+                            (hf.height(q.x, q.y) - y).abs() < 0.8
+                        });
+                        if !flat {
+                            continue;
+                        }
+                        // now and then a heap of picked cotton at the end of the rows
+                        let variant = if k == 4 && rng.chance(0.12) { 2 } else if green { 1 } else { 0 };
+                        self.push(PropKind::CottonField, p, yaw, 1.0, 0.0, variant);
+                    }
+                }
+            }
         }
     }
 
@@ -3288,6 +3551,13 @@ impl<'a> PropPlacer<'a> {
                     }
                     Biome::Philippines => {
                         if r < 0.45 { PropKind::Grass } else if r < 0.7 { PropKind::Flowers } else if r < 0.9 { PropKind::Bush } else { PropKind::Banana }
+                    }
+                    Biome::RiceTerraces => {
+                        if r < 0.6 { PropKind::Grass } else if r < 0.8 { PropKind::Flowers } else if r < 0.95 { PropKind::Bush } else { PropKind::Banana }
+                    }
+                    // dry golden grass, thorny scrub, laterite stones
+                    Biome::CottonSavanna => {
+                        if r < 0.65 { PropKind::Grass } else if r < 0.8 { PropKind::Bush } else if r < 0.92 { PropKind::Rock } else { PropKind::Flowers }
                     }
                     // dry stalks through the snow, snow-capped juniper, spruce saplings
                     Biome::Taiga => {
@@ -3367,6 +3637,14 @@ impl<'a> PropPlacer<'a> {
                 if self.under_water(y, 0.4) {
                     continue;
                 }
+                // rice terraces: the flat steps belong to the paddies
+                if biome == Biome::RiceTerraces && nrm.y > 0.99 {
+                    continue;
+                }
+                // cotton savanna: nothing grows in the cotton fields but cotton
+                if biome == Biome::CottonSavanna && cotton_parcel(t.params.seed as u32, x, z).is_some() && q.dist < 75.0 {
+                    continue;
+                }
                 let steep = nrm.y < 0.8;
                 let r = rng.f32();
                 use PropKind::*;
@@ -3398,12 +3676,20 @@ impl<'a> PropPlacer<'a> {
                         Biome::Philippines => {
                             if r < 0.03 { Rock } else if r < 0.48 { Palm } else if r < 0.62 { Banana } else if r < 0.72 { Tree } else if r < 0.84 { Bush } else if r < 0.9 { Flowers } else { Grass }
                         }
+                        Biome::RiceTerraces => {
+                            // the terraces themselves: paddies on the flats, a few trees
+                            if r < 0.03 { Rock } else if r < 0.12 { Tree } else if r < 0.18 { Palm } else if r < 0.26 { Banana } else if r < 0.36 { Bush } else { Grass }
+                        }
+                        Biome::CottonSavanna => {
+                            // open grassland: lone acacias and baobabs, thorn bushes
+                            if r < 0.05 { Rock } else if r < 0.2 { Acacia } else if r < 0.26 { Baobab } else if r < 0.46 { Bush } else if r < 0.5 { Flowers } else { Grass }
+                        }
                         Biome::Taiga => {
                             if r < 0.03 { Rock } else if r < 0.6 { SnowSpruce } else if r < 0.82 { SnowPine } else if r < 0.88 { Birch } else if r < 0.96 { Bush } else { Grass }
                         }
                     }
                 };
-                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak);
+                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak | Baobab | Acacia);
                 // forest / taiga: the big trunks stand close to the road (like a real forest
                 // stage); in the taiga right behind the snowbank
                 let tall_gap = match biome {
@@ -3419,6 +3705,7 @@ impl<'a> PropPlacer<'a> {
                     Flowers | Bush | Grass | Mushroom | Tumbleweed | Banana => rng.range(0.7, 1.3),
                     WheatField => rng.range(0.9, 1.4),
                     Oak => rng.range(0.75, 1.1),
+                    Baobab => rng.range(0.75, 1.15),
                     Snowman => 1.0,
                     _ => rng.range(0.8, 1.45),
                 };
@@ -3426,6 +3713,8 @@ impl<'a> PropPlacer<'a> {
                     Tree | Pine | Palm | Blossom => 0.45 * scale,
                     TallTree => 0.55 * scale,
                     Oak => 0.9 * scale,
+                    Baobab => 1.5 * scale,
+                    Acacia => 0.3 * scale,
                     Spruce => 0.45 * scale,
                     SnowSpruce => 0.45 * scale,
                     SnowPine => 0.4 * scale,

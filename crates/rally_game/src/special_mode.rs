@@ -705,6 +705,13 @@ pub fn results_camera(sess: &RaceSession) -> Option<(Vec3, Vec3, f32)> {
 /// Screenshot hook `COZY_SPECIAL_CAM=church|gate0|gate1|...`: look at an event's set piece
 pub fn debug_view(track: &Track) -> Option<(Vec3, Vec3)> {
     let spec = std::env::var("COZY_SPECIAL_CAM").ok()?;
+    // high<metres>: a bird's-eye look across the landscape beside the road at that point
+    if let Some(m) = spec.strip_prefix("high").and_then(|v| v.parse::<f32>().ok()) {
+        let (p, t, r, _) = track.frame_at(track.start_s + m);
+        let fl = Vec3::new(r.x, 0.0, r.z).normalize_or_zero();
+        let eye = p + Vec3::Y * 28.0 - t * 12.0 - fl * 10.0;
+        return Some((eye, p + fl * 70.0 + t * 30.0 - Vec3::Y * 4.0));
+    }
     if spec == "church" || spec == "fire" {
         let kind = if spec == "fire" { PropKind::Campfire } else { PropKind::Church };
         let c = track.props.iter().find(|p| p.kind == kind)?;

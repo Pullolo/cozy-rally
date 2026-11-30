@@ -61,13 +61,17 @@ fn population(b: Biome) -> &'static [(Group, u16)] {
         Biome::Poland => &[(Group::Butterfly, 14), (Group::Petal, 60), (Group::Firefly, 8), (Group::Sparkle, 10)],
         // tropical: lots of butterflies, warm motes in the humid light
         Biome::Philippines => &[(Group::Butterfly, 16), (Group::Mote, 40), (Group::Firefly, 10), (Group::Sparkle, 12)],
+        // white egrets over the paddies, butterflies, the water glittering
+        Biome::RiceTerraces => &[(Group::Gull, 10), (Group::Butterfly, 12), (Group::Sparkle, 40), (Group::Mote, 24), (Group::Firefly, 8)],
+        // warm dust motes and wisps of cotton drifting in the dry-season light, birds
+        Biome::CottonSavanna => &[(Group::Mote, 60), (Group::Petal, 40), (Group::Butterfly, 6), (Group::Gull, 5), (Group::Firefly, 6)],
     }
 }
 
 fn near_tree(track: &Track, p: Vec3, r: f32) -> Option<Vec3> {
     let mut best: Option<(f32, Vec3)> = None;
     track.for_each_prop_near(p, r, |pr| {
-        if matches!(pr.kind, PropKind::Tree | PropKind::Oak | PropKind::Pine | PropKind::Bush | PropKind::Palm | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine) {
+        if matches!(pr.kind, PropKind::Tree | PropKind::Oak | PropKind::Pine | PropKind::Bush | PropKind::Palm | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine | PropKind::Acacia | PropKind::Baobab) {
             let d = pr.pos.distance_squared(p);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((d, pr.pos));

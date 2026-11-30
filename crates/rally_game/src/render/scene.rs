@@ -75,6 +75,10 @@ pub fn grade_for(biome: Biome) -> Grade {
         Biome::Poland => Grade { lift: [0.96, 0.97, 1.04], gain: [1.05, 1.01, 0.94], saturation: 1.1, warmth: 0.55, ..d },
         // lush tropical: rich greens, warm soft light
         Biome::Philippines => Grade { lift: [0.96, 0.98, 1.03], gain: [1.05, 1.02, 0.94], saturation: 1.14, warmth: 0.6, softness: 0.12, ..d },
+        // fresh mountain greens, a soft misty glow
+        Biome::RiceTerraces => Grade { lift: [0.96, 0.98, 1.04], gain: [1.04, 1.03, 0.95], saturation: 1.14, warmth: 0.45, softness: 0.18, ..d },
+        // warm and golden, red earth glowing, a soft dusty bloom round the sun
+        Biome::CottonSavanna => Grade { lift: [0.98, 0.96, 1.03], gain: [1.06, 1.0, 0.92], saturation: 1.03, warmth: 0.75, threshold: 0.9, knee: 0.45, softness: 0.12, ..d },
     }
 }
 
@@ -196,6 +200,8 @@ impl<'a> GroundPainter<'a> {
                 PropKind::SnowPine => (0.9, 2.8),
                 PropKind::Palm => (0.5, 2.4),
                 PropKind::Bush => (0.4, 1.6),
+                PropKind::Acacia => (0.6, 3.6),
+                PropKind::Baobab => (0.8, 4.5),
                 _ => continue,
             };
             let r = r * p.scale;
@@ -215,6 +221,24 @@ impl<'a> GroundPainter<'a> {
             }
         }
         GroundPainter { track, seed: track.params.seed as u32, canopy }
+    }
+
+    /// Rice terraces: (how much this is a paddy, how much of it is open water). The flat verge
+    /// along the road is the road's own embankment, not a paddy.
+    fn paddy_at(&self, x: f32, z: f32, ny: f32) -> (f32, f32) {
+        let flat = smoothstep(0.978, 0.995, ny) * smoothstep(14.0, 24.0, self.track.road_distance(x, z));
+        // most paddies are flooded (mirrors of the sky); some are green with young rice
+        let water = smoothstep(-0.25, 0.05, noise::fbm(x * 0.045, z * 0.045, 2, self.seed + 91));
+        (flat, water)
+    }
+
+    /// Gloss of the ground (0 matte): the flooded paddies of the rice terraces shine
+    pub fn gloss(&self, x: f32, z: f32, ny: f32) -> f32 {
+        if self.track.biome != Biome::RiceTerraces {
+            return 0.0;
+        }
+        let (flat, water) = self.paddy_at(x, z, ny);
+        flat * (0.25 + 0.75 * water)
     }
 
     fn canopy_at(&self, x: f32, z: f32) -> f32 {
@@ -248,6 +272,32 @@ impl<'a> GroundPainter<'a> {
                 col = mix(col, [0.52, 0.80, 0.26], flat * meadow * 0.7);
                 col = mix(col, [0.68, 0.40, 0.26], dirt * 0.35);
                 col = mix(col, [0.18, 0.42, 0.20], (canopy * 0.6).min(0.65));
+            }
+            Biome::RiceTerraces => {
+                // paddies on the flats (water mirroring the sky, or young rice), a bright
+                // grassy bund along every terrace edge (the contour lines), deep green walls
+                let (flat, water) = self.paddy_at(x, z, ny);
+                let paddy = mix([0.48, 0.80, 0.28], [0.34, 0.54, 0.66], water);
+                col = mix(col, paddy, flat * 0.92);
+                let bund = smoothstep(0.92, 0.95, ny) * smoothstep(0.988, 0.975, ny);
+                col = mix(col, [0.56, 0.84, 0.32], bund * 0.9);
+                let wall = smoothstep(0.92, 0.8, ny);
+                col = mix(col, mix([0.24, 0.46, 0.20], [0.42, 0.44, 0.36], dirt * 0.3), wall * 0.88);
+                col = mix(col, [0.22, 0.42, 0.20], (canopy * 0.5).min(0.55));
+            }
+            Biome::CottonSavanna => {
+                // golden grass with greener swales, red laterite showing through, and the
+                // cotton parcels: red tilled soil under rows of white (or still green) cotton
+                col = mix(col, [0.86, 0.74, 0.42], meadow * 0.3);
+                col = mix(col, [0.74, 0.42, 0.28], dirt * 0.45);
+                let pseed = self.track.params.seed as u32;
+                if let Some((_, e)) = rally_core::track::cotton_parcel(pseed, x, z) {
+                    let green = noise::value2(x * 0.006, z * 0.006, pseed ^ 0x9a1) > 0.45;
+                    let crop = if green { [0.44, 0.54, 0.28] } else { [0.96, 0.94, 0.88] };
+                    let field = mix([0.66, 0.40, 0.28], crop, if green { 0.55 } else { 0.5 });
+                    col = mix(col, field, smoothstep(0.0, 1.5, e) * 0.9);
+                }
+                col = mix(col, [0.52, 0.46, 0.26], (canopy * 0.45).min(0.5));
             }
             Biome::Meadow | Biome::Coast => {
                 col = mix(col, [0.72, 0.82, 0.42], meadow * 0.35);
@@ -297,7 +347,9 @@ impl<'a> GroundPainter<'a> {
             col = mix(col, shade(sand, 0.8), smoothstep(0.55, 1.0, beach) * 0.6);
         }
         let steep = ((0.86 - ny) / 0.16).clamp(0.0, 1.0);
-        col = mix(col, st.cliff, steep);
+        // rice terraces: the steep steps are grassy walls, the rock only peeks through
+        let rock = if biome == Biome::RiceTerraces { 0.22 } else { 1.0 };
+        col = mix(col, st.cliff, steep * rock);
         if biome == Biome::Snow && y > 18.0 {
             col = mix(col, [0.97, 0.98, 1.0], ((y - 18.0) / 6.0).clamp(0.0, 1.0) * (1.0 - steep * 0.5));
         }
@@ -434,7 +486,8 @@ fn terrain_tile_mesh(track: &Track, painter: &GroundPainter, sink: &[f32], tx: u
             for (a, b, c) in [(p00, p11, p10), (p00, p01, p11)] {
                 let n = (b - a).cross(c - a).normalize();
                 let cen = (a + b + c) / 3.0;
-                let col = rgb(painter.color(cen.x, cen.y, cen.z, n.y, true));
+                // alpha carries the gloss (255 matte); only drawn as gloss on the rice terraces
+                let col = rgba(painter.color(cen.x, cen.y, cen.z, n.y, true), 1.0 - painter.gloss(cen.x, cen.z, n.y) * 0.8);
                 m.tri_n(a, b, c, n, col);
                 edge_cols.insert((xi, zi), col);
             }
@@ -463,24 +516,30 @@ fn terrain_tile_mesh(track: &Track, painter: &GroundPainter, sink: &[f32], tx: u
 pub fn terrain_tiles(track: &Track, painter: &GroundPainter, gpu: &mut Gpu) -> TerrainSet {
     let hf = &track.terrain;
     let sink = road_sink(track);
+    // a finer terrain grid (rice terraces, 1.25 m) keeps the tiles 60 m wide and steps its
+    // LODs by 1 / 3 / 6 cells; full detail only right along the road
+    let fine = hf.cell < 2.0;
+    let tile = if fine { TERRAIN_TILE * 2 } else { TERRAIN_TILE };
+    let steps: [usize; 3] = if fine { [1, 3, 6] } else { [1, 2, 4] };
+    let corridor0 = if fine { 35.0 } else { CORRIDOR };
     let mut out = Vec::new();
     let mut verts = [0usize; 3];
     let mut keys: Vec<(usize, usize)> = Vec::new();
-    for tz in (0..hf.nz - 1).step_by(TERRAIN_TILE) {
-        for tx in (0..hf.nx - 1).step_by(TERRAIN_TILE) {
-            keys.push((tx / (TERRAIN_TILE * SUPER), tz / (TERRAIN_TILE * SUPER)));
-            let c = macroquad::math::Vec2::new(hf.origin.x + (tx as f32 + TERRAIN_TILE as f32 * 0.5) * hf.cell, hf.origin.y + (tz as f32 + TERRAIN_TILE as f32 * 0.5) * hf.cell);
+    for tz in (0..hf.nz - 1).step_by(tile) {
+        for tx in (0..hf.nx - 1).step_by(tile) {
+            keys.push((tx / (tile * SUPER), tz / (tile * SUPER)));
+            let c = macroquad::math::Vec2::new(hf.origin.x + (tx as f32 + tile as f32 * 0.5) * hf.cell, hf.origin.y + (tz as f32 + tile as f32 * 0.5) * hf.cell);
             // corridor: distance from the tile to the road (coarse field shared with the tracks)
-            let road_d = track.road_distance(c.x, c.y) - TERRAIN_TILE as f32 * hf.cell * 0.71;
+            let road_d = track.road_distance(c.x, c.y) - tile as f32 * hf.cell * 0.71;
             let mut lods: [Option<GpuMesh>; 3] = [None, None, None];
             let mut min = Vec3::splat(f32::MAX);
             let mut max = Vec3::splat(f32::MIN);
-            for (li, step) in [1usize, 2, 4].into_iter().enumerate() {
+            for (li, step) in steps.into_iter().enumerate() {
                 // fine LODs only where they can ever be seen up close: the road corridor
-                if (li == 0 && road_d > CORRIDOR || li == 1 && road_d > CORRIDOR_MID) && !super::perf_legacy() {
+                if (li == 0 && road_d > corridor0 || li == 1 && road_d > CORRIDOR_MID) && !super::perf_legacy() {
                     continue;
                 }
-                let m = terrain_tile_mesh(track, painter, &sink, tx, tz, step, TERRAIN_TILE);
+                let m = terrain_tile_mesh(track, painter, &sink, tx, tz, step, tile);
                 verts[li] += m.vertex_count();
                 for ch in &m.chunks {
                     min = min.min(ch.min);
@@ -502,7 +561,7 @@ pub fn terrain_tiles(track: &Track, painter: &GroundPainter, gpu: &mut Gpu) -> T
     let mut sv = 0usize;
     for k in gk {
         let tiles = groups.remove(&k).unwrap();
-        let m = terrain_tile_mesh(track, painter, &sink, k.0 * TERRAIN_TILE * SUPER, k.1 * TERRAIN_TILE * SUPER, 8, TERRAIN_TILE * SUPER);
+        let m = terrain_tile_mesh(track, painter, &sink, k.0 * tile * SUPER, k.1 * tile * SUPER, 8, tile * SUPER);
         sv += m.vertex_count();
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for &t in &tiles {
@@ -1259,6 +1318,10 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                 if q.dist < hw + 0.5 {
                     continue;
                 }
+                // rice terraces: no grass growing out of the paddy water
+                if biome == Biome::RiceTerraces && nrm.y > 0.985 && q.dist > 14.0 {
+                    continue;
+                }
                 if track.is_circuit() {
                     // circuits: tidy verges, nothing growing through kerbs, gravel or tarmac run-off
                     let e = track.edge(q.index);
@@ -1275,7 +1338,7 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                 let r = rng.f32();
                 let near_shoulder = q.dist < hw + SHOULDER + 0.8;
                 match biome {
-                    Biome::Meadow | Biome::Coast | Biome::Poland | Biome::Philippines => {
+                    Biome::Meadow | Biome::Coast | Biome::Poland | Biome::Philippines | Biome::RiceTerraces => {
                         if r < 0.13 && !near_shoulder {
                             let c = flowers[rng.range_i(0, if biome == Biome::Coast { 3 } else { 5 }) as usize];
                             for _ in 0..rng.range_i(2, 5) {
@@ -1334,6 +1397,16 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                             let base = shade(g, 0.7);
                             let tip = mix(shade(g, 1.15), [0.7, 0.8, 0.4], 0.2);
                             d.tuft(p, rng.range(0.3, 0.6), rng.range_i(4, 7) as usize, base, tip);
+                        }
+                    }
+                    Biome::CottonSavanna => {
+                        // tall dry grass, red laterite pebbles, the odd yellow flower
+                        if r < 0.25 {
+                            d.pebble(p, rng.range(0.07, 0.18), shade([0.70, 0.38, 0.24], rng.range(0.85, 1.15)));
+                        } else if r < 0.3 && !near_shoulder {
+                            d.flower(p, [0.98, 0.84, 0.30], [0.50, 0.52, 0.28]);
+                        } else {
+                            d.tuft(p, rng.range(0.4, 0.8), rng.range_i(4, 8) as usize, shade(g, 0.72), [0.92, 0.82, 0.50]);
                         }
                     }
                     Biome::Desert => {
@@ -1485,6 +1558,8 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
         // far forested ridges fading to violet in the haze
         Biome::Taiga => [0.42, 0.46, 0.60],
         Biome::Desert => mix(st.cliff, [0.9, 0.6, 0.5], 0.3),
+        // granite domes, dusty mauve in the haze
+        Biome::CottonSavanna => [0.66, 0.56, 0.54],
         Biome::Autumn => [0.62, 0.48, 0.52],
         _ => [0.42, 0.55, 0.62],
     };
@@ -1511,7 +1586,7 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
         };
         let col_low = mix(shade(base, 0.85), haze, hz + 0.08);
         let col_high = mix(base, haze, hz);
-        let snow = track.biome == Biome::Snow || (li == 0 && track.biome != Biome::Desert && track.biome != Biome::Coast);
+        let snow = track.biome == Biome::Snow || (li == 0 && !matches!(track.biome, Biome::Desert | Biome::Coast | Biome::CottonSavanna));
         for i in 0..segs {
             let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
             let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
@@ -1802,6 +1877,8 @@ impl Scene {
             gpu.draw(&self.hills, view, &env, Mat4::IDENTITY, &DrawParams { unlit: 0.6 * (1.0 - 0.85 * env.night), fog: true, fog_max, ..far }, false);
         }
         let ground = DrawParams { cast_shadow: false, ..Default::default() };
+        // rice terraces: the terrain carries per-triangle gloss in vertex alpha (flooded paddies)
+        let terrain_p = DrawParams { vertex_gloss: self.biome == Biome::RiceTerraces, ..ground };
         if let Some(a) = &self.apron {
             gpu.draw(a, view, &env, Mat4::IDENTITY, &DrawParams { receive_shadow: false, ..ground }, false);
         }
@@ -1819,7 +1896,7 @@ impl Scene {
                     continue;
                 }
                 if d > SUPER_DIST && !super::perf_legacy() {
-                    gpu.draw(&st.far, view, &env, Mat4::IDENTITY, &ground, false);
+                    gpu.draw(&st.far, view, &env, Mat4::IDENTITY, &terrain_p, false);
                     continue;
                 }
                 for &i in &st.tiles {
@@ -1838,7 +1915,7 @@ impl Scene {
                 let want = if super::perf_legacy() { 0 } else if d < TERRAIN_LOD_DIST[0] { 0 } else if d < TERRAIN_LOD_DIST[1] { 1 } else { 2 };
                 // finest available LOD at or above the wanted one
                 if let Some(m) = (want..3).chain((0..want).rev()).find_map(|l| t.lods[l].as_ref()) {
-                    gpu.draw(m, view, &env, Mat4::IDENTITY, &ground, false);
+                    gpu.draw(m, view, &env, Mat4::IDENTITY, &terrain_p, false);
                 }
             }
         }
