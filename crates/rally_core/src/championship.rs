@@ -45,7 +45,7 @@ pub const DAMAGE_LIMIT: f32 = 1.0;
 /// Share of the damage the mid-rally service repairs
 pub const SERVICE_REPAIR: f32 = 0.6;
 /// Share of the damage the crew patches up after every other stage
-pub const STAGE_REPAIR: f32 = 0.3;
+pub const STAGE_REPAIR: f32 = 0.1;
 /// Index of the player in `Championship::drivers`
 pub const PLAYER: usize = 0;
 
