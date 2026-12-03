@@ -49,6 +49,16 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                (ConditionsSpec::Timeline, circuits; World sets the clock each tick), aquaplane_grip
   campaign.rs  CampaignKind Rally / Circuit / Event, EventKind TimeTrial / Race (medals by place),
                rally stages (rally cars only) + circuit_campaign() (circuit cars)
+  championship.rs World Championship (rally only, local): a season of 8 generated rallies
+               (3-5 stages each, random biome / surface / weather / night, a Power Stage) against
+               9 invented rivals (skill, consistency, risk, a favourite surface). Rival times are
+               drawn deterministically per stage from the reference run of your car, so they
+               don't depend on how you drive. Rules: no restarts, +RESET_PENALTY s per reset,
+               damage (impact_damage / landing_damage / resets) carries between stages and costs
+               engine power (power_left); at DAMAGE_LIMIT you retire from the rally (0 points),
+               service after the mid-rally stage repairs part, the car is fixed between rallies.
+               Points 25-18-15-...-1 + Power Stage 5-4-3-2-1; tiers Junior / Pro / Legend
+               (Tier::next: promotion / relegation). Saved as JSON (Championship / Career)
   special.rs   event races ("specials", UI: Event races): SpecialDef = a campaign StageDef +
                look, car dressing, set pieces (church, wedding gates, oak avenues) and
                checkpoint moments (landmark postcards, finish fireworks). TrackParams::special
@@ -59,6 +69,8 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                stagesim.rs (stats per track difficulty), pacenotes.rs, surfaces.rs, trackstats.rs,
                drifttest.rs (initiate / hold / exit a drift per car and assist level),
                circuit_season.rs (drives every circuit campaign event headless),
+               championship.rs (a whole season headless: reference run + careful AI on every
+               stage with the championship's damage and penalties; must end `0 failed`),
                specials.rs (every event race + today's: set pieces, a careful AI that stops at
                the gates, DNF/NaN, reference run)
 
@@ -107,6 +119,15 @@ crates/rally_game/   macroquad app
   special_screens.rs Event races screen: event of the day card, all events, your fireworks
                    message (event_message.txt) and the Moments option; picks open the stage intro
                    as CampaignKind::Event (campaign_mode runs specials like campaign stages)
+  championship_mode.rs World Championship at run time: the season on disk
+                   (<data>/championship/season.json + career.json, the trophy cabinet), the stage
+                   under way (saved as started before the car moves: quitting or the game closing
+                   mid-stage is retiring), damage -> engine torque, HUD chips under the timer
+                   (next rival time to beat, penalties, damage meter)
+  championship_screens.rs its screens: hub (calendar + standings), new season (car, paint,
+                   assists, tier; warns about an unfinished season), stage intro (reference run
+                   timed off-thread), stage result over the orbiting car, rally result (points,
+                   movement), season end (promotion). Pause menu: "Retire from rally" (confirmed)
   special_mode.rs  event races at run time: wedding gates (ribbon drawn live, penalty in the
                    time, also online), car dressing (models/dressing.rs: ribbons, JUST MARRIED
                    sign, tin cans), landmark postcards (an inset viewport in draw_3d) and the
@@ -167,6 +188,8 @@ Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for s
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
 `COZY_SPECTATE=1` (online results start watching the friends still racing),
+`COZY_SCREEN=championship` (+ `COZY_CHAMP_SIM=<n>` settles the next n stages with made-up times,
+`COZY_CHAMP_TIER=0..2` for a new season, `COZY_CHAMP_VIEW=new|confirm|intro|rally|season|stage|stage_result|pause|retire`),
 `COZY_SCREEN=specials` (Event races), `COZY_CAMPAIGN_STAGE=sp-church-run` (+ `COZY_SCREEN=stage`) runs
 an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|fire|gate<k>|high<m>` (frame a set piece; `high<m>` looks down from m metres up),
 `COZY_DISCIPLINE=event` (with `COZY_SCREEN=online_setup`), `COZY_MOMENT=<k>` (an event's moment k plays 2 s

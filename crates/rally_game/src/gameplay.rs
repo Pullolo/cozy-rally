@@ -20,6 +20,9 @@ pub enum GameMode {
     TimeTrial,
     /// A campaign stage (see campaign_mode.rs): solo vs your best ghost for that stage
     Campaign,
+    /// A World Championship stage (championship_mode.rs): solo against the rivals' times,
+    /// damage carries over, no restarts
+    Championship,
 }
 
 impl GameMode {
@@ -29,6 +32,7 @@ impl GameMode {
             GameMode::Race => "Race",
             GameMode::TimeTrial => "Time Trial",
             GameMode::Campaign => "Campaign",
+            GameMode::Championship => "Championship",
         }
     }
 }
@@ -145,6 +149,7 @@ pub fn frame(sess: &mut RaceSession, dt: f32) {
     crate::special_mode::frame(sess);
     // after the ghost recorder, so a finished stage's recording is available
     crate::campaign_mode::frame(sess);
+    crate::championship_mode::frame(sess);
 }
 
 fn frame_inner(sess: &mut RaceSession, dt: f32) {

@@ -11,6 +11,8 @@ mod line_assist;
 mod campaign_data;
 mod car_perf;
 mod campaign_screens;
+mod championship_mode;
+mod championship_screens;
 mod hud;
 mod input;
 mod models;
@@ -84,11 +86,13 @@ enum Screen {
     Online,
     /// Event races: the event of the day + the specials (special_screens.rs)
     Specials,
+    /// World Championship (championship_screens.rs: hub, new season, stage intro, results)
+    Championship,
 }
 
 impl Screen {
     fn is_menu(self) -> bool {
-        matches!(self, Screen::Title | Screen::Setup | Screen::Help | Screen::Settings | Screen::Campaign | Screen::StageIntro | Screen::Leaderboard | Screen::Online | Screen::Specials)
+        matches!(self, Screen::Title | Screen::Setup | Screen::Help | Screen::Settings | Screen::Campaign | Screen::StageIntro | Screen::Leaderboard | Screen::Online | Screen::Specials | Screen::Championship)
     }
 }
 
@@ -435,6 +439,8 @@ struct App {
     pointer_seen: f32,
     /// Campaign screens state (chapter/stage selection, local progress, active stage)
     camp: campaign_screens::CampState,
+    /// World Championship screens state (view, new-season choices, the stage intro)
+    champ: championship_screens::ChampState,
     /// Online races (connection, lobby, the running online race)
     online: online::Online,
     /// Map of the track the setup screen's options will build
@@ -570,13 +576,14 @@ impl App {
         let rerun = self.rerun.take();
         let mut cfg = match self.online.take_config(assist) {
             Some(c) => c,
-            None => rerun.or_else(campaign_mode::take_pending_config).unwrap_or_else(|| self.setup.config()),
+            None => rerun.or_else(campaign_mode::take_pending_config).or_else(championship_mode::take_pending_config).unwrap_or_else(|| self.setup.config()),
         };
         if self.hooks.after_load.as_deref() == Some("results") {
             cfg.laps = 1;
         }
         let mut s = RaceSession::new(cfg, &mut self.gpu);
         self.online.session_ready(&mut s);
+        championship_mode::session_ready(&mut s);
         let cam = cam_mode(settings::get().camera);
         for p in s.players.iter_mut() {
             p.cam.mode = cam;
@@ -614,6 +621,7 @@ impl App {
         let mut guard = 0;
         while !s.is_over() && guard < 20000 {
             s.update(0.1, None);
+            championship_mode::frame(s);
             if let Some(h) = self.hud.as_mut() {
                 h.update(s, 0.1);
             }
@@ -621,6 +629,10 @@ impl App {
         }
         if self.camp.active.is_some() {
             self.stage_over();
+            return;
+        }
+        if championship_mode::finished() {
+            self.champ_stage_over();
             return;
         }
         self.screen = Screen::Results;
@@ -798,7 +810,7 @@ impl App {
         
         let bw = 330.0 * s;
         // (id, label, colour) in menu order; ids are what `chosen` matches on
-        let all: [(usize, &str, Color); 8] = [(0, "Campaign", BUTTER), (7, "Event races", mix(PEACH, BERRY, 0.35)), (1, "Quick race", PEACH), (2, "Split-screen", SKY), (3, "Online", BERRY), (4, "Settings", LAVENDER), (5, "How to play", MINT), (6, "Quit", CREAM)];
+        let all: [(usize, &str, Color); 9] = [(8, "Championship", mix(BUTTER, PEACH, 0.45)), (0, "Campaign", BUTTER), (7, "Event races", mix(PEACH, BERRY, 0.35)), (1, "Quick race", PEACH), (2, "Split-screen", SKY), (3, "Online", BERRY), (4, "Settings", LAVENDER), (5, "How to play", MINT), (6, "Quit", CREAM)];
         // phones: no split-screen (one screen, one touch layout) and no Quit (Android apps
         // are left with Home / Back)
         let items: Vec<(usize, &str, Color)> = all.iter().filter(|(i, _, _)| !(platform::MOBILE && (*i == 2 || *i == 6))).copied().collect();
@@ -828,6 +840,10 @@ impl App {
             y += bh + gap;
         }
         match chosen {
+            Some(8) => {
+                self.champ.open();
+                self.goto(Screen::Championship);
+            }
             Some(0) => {
                 self.camp.leave_events();
                 self.goto(Screen::Campaign);
@@ -1413,7 +1429,7 @@ impl App {
             return None;
         }
         let sess = self.session.as_ref()?;
-        let why = if sess.config.mode == gameplay::GameMode::Campaign {
+        let why = if matches!(sess.config.mode, gameplay::GameMode::Campaign | gameplay::GameMode::Championship) {
             "kept for this run"
         } else if sess.config.online.as_ref().is_some_and(|g| g.assists_fixed) {
             "race rules"
@@ -1540,7 +1556,7 @@ impl App {
                     }
                     // campaign runs keep the assists they started with (times are tagged with
                     // them), and online rules may fix one level for everyone
-                    let fixed = sess.config.mode == gameplay::GameMode::Campaign || sess.config.online.as_ref().is_some_and(|g| g.assists_fixed);
+                    let fixed = matches!(sess.config.mode, gameplay::GameMode::Campaign | gameplay::GameMode::Championship) || sess.config.online.as_ref().is_some_and(|g| g.assists_fixed);
                     if !fixed {
                         let lvl = ASSISTS[st.assists].1;
                         sess.config.assist_level = lvl;
@@ -1749,6 +1765,8 @@ impl App {
         let paused = sess.paused;
         if paused {
             self.pause_menu();
+        } else if sess.is_over() && championship_mode::finished() {
+            self.champ_stage_over();
         } else if sess.is_over() && self.camp.active.is_some() {
             self.stage_over();
         } else if sess.is_over() || home {
@@ -1793,10 +1811,16 @@ impl App {
         let sw = screen_width();
         let sh = screen_height();
         rounded_rect_gradient(0.0, 0.0, sw, sh, 0.0, Color::new(0.24, 0.18, 0.3, 0.30), Color::new(0.24, 0.18, 0.3, 0.45));
+        if self.champ.confirm_retire {
+            self.champ_retire_confirm();
+            return;
+        }
         let s = scale();
         // online races can't be restarted (everyone races the same one) and don't stop while
-        // this menu is open: no Restart button, a note instead
-        let online = self.online.in_race();
+        // this menu is open: no Restart button, a note instead. Championship stages can't be
+        // restarted either: leaving one is retiring from the rally.
+        let champ = self.session.as_ref().is_some_and(|ss| ss.config.mode == gameplay::GameMode::Championship);
+        let online = self.online.in_race() || champ;
         let w = 380.0 * s;
         let h = if online { 380.0 } else { 410.0 } * s;
         let x = (sw - w) * 0.5;
@@ -1835,8 +1859,10 @@ impl App {
         }
         let sett = button(&mut f, "Settings", bx, by, bw, bh, SKY);
         by += 68.0 * s;
-        let quit = button_back(&mut f, if online { "Leave race" } else { "Quit to menu" }, bx, by, bw, bh, PEACH);
-        if online {
+        let quit = button_back(&mut f, if champ { "Retire from rally" } else if online { "Leave race" } else { "Quit to menu" }, bx, by, bw, bh, PEACH);
+        if champ {
+            text_mid("No restarts in the championship", x + w * 0.5, by + bh + 26.0 * s, 16.0 * s, INK_SOFT);
+        } else if online {
             text_mid("Online races keep going - your car brakes", x + w * 0.5, by + bh + 26.0 * s, 16.0 * s, INK_SOFT);
         }
         self.pause_focus = f;
@@ -1855,7 +1881,10 @@ impl App {
             self.settings_from = Screen::Race;
             self.switch_now(Screen::Settings);
         }
-        if quit {
+        if quit && champ {
+            self.champ.confirm_retire = true;
+            self.pause_focus = Focus::default();
+        } else if quit {
             self.goto(if online { Screen::Online } else if self.camp.active.is_some() { self.camp.home() } else { Screen::Title });
         }
     }
@@ -2261,6 +2290,7 @@ async fn main() {
         fps: 60.0,
         pointer_seen: 0.0,
         camp: campaign_screens::CampState::new(),
+        champ: championship_screens::ChampState::new(),
         online: online::Online::new(),
         preview: Default::default(),
         rerun: None,
@@ -2345,6 +2375,7 @@ async fn main() {
             "settings" => Screen::Settings,
             "race" | "loading" => Screen::Loading,
             "campaign" => Screen::Campaign,
+            "championship" => app.champ_test_hook(),
             "specials" | "events" => {
                 app.camp.enter_events();
                 Screen::Specials
@@ -2421,6 +2452,7 @@ async fn main() {
             Screen::Results => app.results(),
             Screen::Campaign => app.campaign_screen(),
             Screen::Specials => app.specials_screen(),
+            Screen::Championship => app.championship_screen(),
             Screen::StageIntro => app.stage_intro(),
             Screen::StageResults => app.stage_results(),
             Screen::Leaderboard => app.leaderboard_screen(),

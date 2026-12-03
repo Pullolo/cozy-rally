@@ -417,6 +417,8 @@ pub fn draw_hud(s: &RaceSession, hud: &HudState, player: usize, vp: &Viewport) {
             chip_y += hh + 8.0 * k;
         }
     }
+    // championship: the next rival time to beat, penalties, damage
+    crate::championship_mode::hud_chips(s, tx, &mut chip_y, tw, k);
     // checkpoint split flash (under the timer, keeping top-centre free for pace notes)
     if let Some((split, delta)) = h.split_flash {
         if h.split_age < 3.0 {
@@ -1073,6 +1075,9 @@ pub fn race_title(track: &rally_core::track::Track) -> String {
             return c.name;
         }
         return format!("{} Raceway", track.style.name);
+    }
+    if let Some(name) = crate::championship_mode::stage_name(p.seed) {
+        return name;
     }
     if !track.is_loop() {
         if let Some(st) = rally_core::campaign::campaign().into_iter().flat_map(|c| c.stages).find(|st| st.params.seed == p.seed) {

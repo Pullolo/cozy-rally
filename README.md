@@ -11,6 +11,9 @@ physics. Everything (models, sounds, music) is generated in code.
 - Surfaces: gravel, tarmac, dirt, snow, ice, mud, sand, Mixed stages with smooth transitions
 - Rally pace notes with co-driver calls (N)
 - 12 biomes, shadows, bloom, wind, water, golden hour
+- World Championship: a new season of 8 rallies every time (random roads, surfaces, weather
+  and night stages) against 9 rivals. One car, no restarts, damage carries from stage to stage,
+  points and a Power Stage, Junior / Pro / Legend tiers; saved between sessions
 - Event races: an event of the day for everyone, wedding gates, fireworks that write your words
 - Night races (Setup -> Time: Night): you see what your headlights reach. H toggles high /
   low beam (pad: D-pad up); big hits can smash a lamp; stars, moon, fireflies, glowing tail lights.
