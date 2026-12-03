@@ -250,7 +250,7 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
         SurfaceMode::Snow => (Surface::Snow, None, 0),
         SurfaceMode::Mixed => {
             let loose = match biome {
-                Biome::Meadow | Biome::Coast | Biome::Poland => Surface::Gravel,
+                Biome::Meadow | Biome::Coast | Biome::Poland | Biome::Croatia => Surface::Gravel,
                 Biome::Autumn | Biome::Desert | Biome::Forest | Biome::Philippines | Biome::RiceTerraces | Biome::CottonSavanna => Surface::Dirt,
                 Biome::Snow | Biome::Taiga => Surface::Snow,
             };
@@ -338,6 +338,8 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
         Biome::Forest => Surface::Dirt,
         // drifts of dust and sand on the laterite
         Biome::Desert | Biome::Coast | Biome::CottonSavanna => Surface::Sand,
+        // gravel dragged onto the tarmac by corner cutters (the Croatian rally classic)
+        Biome::Croatia => Surface::Gravel,
     };
     let full = [match biome {
         Biome::Snow | Biome::Autumn => [1, 2, 3],
@@ -350,6 +352,7 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
         Biome::Philippines => [0, 1, 2],
         Biome::RiceTerraces => [1, 1, 2],
         Biome::CottonSavanna => [1, 2, 3],
+        Biome::Croatia => [0, 1, 2],
     }][0];
     let mut count = match mode {
         SurfaceMode::BiomeDefault | SurfaceMode::Mixed => full[d],

@@ -36,6 +36,8 @@ pub struct Scene {
     pub sky_horizon: [f32; 3],
     pub water_level: Option<f32>,
     pub water_shallow: [f32; 3],
+    /// How much of the sky's zenith blue the water mirrors (0 horizon .. 1 zenith)
+    pub water_sky: f32,
     pub grade: Grade,
     pub biome: Biome,
     pub time_of_day: TimeOfDay,
@@ -79,6 +81,8 @@ pub fn grade_for(biome: Biome) -> Grade {
         Biome::RiceTerraces => Grade { lift: [0.96, 0.98, 1.04], gain: [1.04, 1.03, 0.95], saturation: 1.14, warmth: 0.45, softness: 0.18, ..d },
         // warm and golden, red earth glowing, a soft dusty bloom round the sun
         Biome::CottonSavanna => Grade { lift: [0.98, 0.96, 1.03], gain: [1.06, 1.0, 0.92], saturation: 1.03, warmth: 0.75, threshold: 0.9, knee: 0.45, softness: 0.12, ..d },
+        // Adriatic summer: crisp, clear light, a deep blue sea, warm white stone
+        Biome::Croatia => Grade { lift: [0.95, 0.97, 1.05], gain: [1.05, 1.02, 0.95], saturation: 1.1, contrast: 1.04, warmth: 0.3, ..d },
     }
 }
 
@@ -201,6 +205,9 @@ impl<'a> GroundPainter<'a> {
                 PropKind::Palm => (0.5, 2.4),
                 PropKind::Bush => (0.4, 1.6),
                 PropKind::Acacia => (0.6, 3.6),
+                PropKind::BlackPine => (0.8, 3.4),
+                PropKind::Olive => (0.8, 2.6),
+                PropKind::Cypress => (0.6, 1.1),
                 PropKind::Baobab => (0.8, 4.5),
                 _ => continue,
             };
@@ -299,6 +306,18 @@ impl<'a> GroundPainter<'a> {
                 }
                 col = mix(col, [0.52, 0.46, 0.26], (canopy * 0.45).min(0.5));
             }
+            Biome::Croatia => {
+                // karst garrigue: sun-bleached grass and dark maquis, pale limestone breaking
+                // through everywhere, pockets of red terra rossa in the flat hollows, and pine
+                // needles under the trees
+                col = mix(col, [0.70, 0.68, 0.48], meadow * 0.25);
+                col = mix(col, [0.28, 0.42, 0.22], dirt * 0.45);
+                let karst = smoothstep(0.44, 0.7, noise::fbm(x * 0.06 + 11.0, z * 0.06, 3, seed + 41) * 0.5 + 0.5);
+                col = mix(col, shade(st.cliff, 0.98), karst * 0.6);
+                let rossa = smoothstep(0.58, 0.8, noise::fbm(x * 0.012 - 5.0, z * 0.012 + 2.0, 2, seed + 43) * 0.5 + 0.5) * smoothstep(0.9, 0.98, ny);
+                col = mix(col, [0.70, 0.40, 0.27], rossa * 0.65);
+                col = mix(col, [0.40, 0.40, 0.26], (canopy * 0.45).min(0.5));
+            }
             Biome::Meadow | Biome::Coast => {
                 col = mix(col, [0.72, 0.82, 0.42], meadow * 0.35);
                 col = mix(col, shade(st.road_edge, 1.05), dirt * 0.45);
@@ -341,7 +360,14 @@ impl<'a> GroundPainter<'a> {
         }
         if let Some(w) = self.track.water_level {
             let beach = ((w + 1.4 - y) / 1.4).clamp(0.0, 1.0);
-            let sand = if biome.is_snowy() { [0.80, 0.84, 0.90] } else { mix(st.shoulder, [0.93, 0.86, 0.66], 0.6) };
+            let sand = if biome.is_snowy() {
+                [0.80, 0.84, 0.90]
+            } else if biome == Biome::Croatia {
+                // white pebble beaches (and a pale seabed under the clear water)
+                [0.92, 0.90, 0.84]
+            } else {
+                mix(st.shoulder, [0.93, 0.86, 0.66], 0.6)
+            };
             col = mix(col, sand, smoothstep(0.0, 1.0, beach));
             // wet sand right at the waterline
             col = mix(col, shade(sand, 0.8), smoothstep(0.55, 1.0, beach) * 0.6);
@@ -350,6 +376,15 @@ impl<'a> GroundPainter<'a> {
         // rice terraces: the steep steps are grassy walls, the rock only peeks through
         let rock = if biome == Biome::RiceTerraces { 0.22 } else { 1.0 };
         col = mix(col, st.cliff, steep * rock);
+        if biome == Biome::Croatia && steep > 0.0 {
+            // limestone cliffs: pale bedding layers, with dark scrub clinging to the ledges
+            let seed = self.track.params.seed as u32;
+            let band = (y * 0.13 + noise::fbm(x * 0.03, z * 0.03, 2, seed + 45) * 0.8).fract();
+            let strata = 0.86 + 0.16 * smoothstep(0.05, 0.3, band) - 0.08 * smoothstep(0.8, 1.0, band);
+            col = mix(col, shade(st.cliff, strata), steep);
+            let scrub = smoothstep(0.52, 0.72, noise::fbm(x * 0.11 + 4.0, z * 0.11, 2, seed + 47) * 0.5 + 0.5);
+            col = mix(col, [0.24, 0.36, 0.21], scrub * steep * 0.75);
+        }
         if biome == Biome::Snow && y > 18.0 {
             col = mix(col, [0.97, 0.98, 1.0], ((y - 18.0) / 6.0).clamp(0.0, 1.0) * (1.0 - steep * 0.5));
         }
@@ -357,7 +392,7 @@ impl<'a> GroundPainter<'a> {
             let s = hash2((x * 2.0).floor() as i32, (z * 2.0).floor() as i32, seed);
             col = shade(col, 0.95 + s * 0.08);
             // wildflower confetti in meadow patches
-            if matches!(biome, Biome::Meadow | Biome::Coast) && steep < 0.3 && canopy < 0.3 {
+            if matches!(biome, Biome::Meadow | Biome::Coast | Biome::Croatia) && steep < 0.3 && canopy < 0.3 {
                 let f = hash2((x * 1.3).floor() as i32, (z * 1.3).floor() as i32, seed + 77);
                 if f < 0.07 * meadow {
                     let fc = [[0.98, 0.90, 0.95], [0.98, 0.88, 0.45], [0.88, 0.70, 0.92]][(f * 1000.0) as usize % 3];
@@ -1399,6 +1434,22 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                             d.tuft(p, rng.range(0.3, 0.6), rng.range_i(4, 7) as usize, base, tip);
                         }
                     }
+                    Biome::Croatia => {
+                        // white limestone stones, sage and dry grass, lavender and yellow broom
+                        if r < 0.3 {
+                            d.pebble(p, rng.range(0.07, 0.22), shade(st.cliff, rng.range(0.92, 1.12)));
+                        } else if r < 0.4 && !near_shoulder {
+                            let c = if rng.chance(0.6) { [0.66, 0.52, 0.88] } else { [0.98, 0.86, 0.30] };
+                            for _ in 0..rng.range_i(2, 5) {
+                                let o = Vec3::new(rng.range(-0.35, 0.35), 0.0, rng.range(-0.35, 0.35));
+                                d.flower(p + o, c, [0.44, 0.52, 0.36]);
+                            }
+                        } else {
+                            let base = shade(g, 0.7);
+                            let tip = mix(shade(g, 1.15), [0.86, 0.82, 0.56], 0.35);
+                            d.tuft(p, rng.range(0.3, 0.6), rng.range_i(4, 7) as usize, base, tip);
+                        }
+                    }
                     Biome::CottonSavanna => {
                         // tall dry grass, red laterite pebbles, the odd yellow flower
                         if r < 0.25 {
@@ -1561,7 +1612,42 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
         // granite domes, dusty mauve in the haze
         Biome::CottonSavanna => [0.66, 0.56, 0.54],
         Biome::Autumn => [0.62, 0.48, 0.52],
+        // bare pale limestone islands and mountains (Pag, Velebit) in the sea haze
+        Biome::Croatia => [0.74, 0.73, 0.70],
         _ => [0.42, 0.55, 0.62],
+    };
+    // Croatian Coast: where the terrain's edge lies under the sea the hills become a chain of
+    // islands rising from the water; where it is mountain they carry the mountain on.
+    // Per ring vertex: how much it is land (0 sea .. 1 land) and the terrain edge height.
+    let croatia = track.biome == Biome::Croatia;
+    let water = track.water_level.unwrap_or(0.0);
+    let (landness, edge_h): (Vec<f32>, Vec<f32>) = if croatia {
+        let raw: Vec<(f32, f32)> = (0..segs)
+            .map(|i| {
+                let a = i as f32 / segs as f32 * std::f32::consts::TAU;
+                let d = Vec3::new(a.cos(), 0.0, a.sin());
+                let mut h = f32::MIN;
+                for k in [0.9f32, 0.95, 0.99] {
+                    let p = center + d * rect_dist(a) / 1.02 * k;
+                    h = h.max(hf.height(p.x, p.z));
+                }
+                (smoothstep(water + 1.0, water + 10.0, h), h.max(water))
+            })
+            .collect();
+        // smoothed round the ring so coast and mountain fade into each other
+        (0..segs)
+            .map(|i| {
+                let (mut l, mut e) = (0.0, 0.0);
+                for k in -5i32..=5 {
+                    let r = raw[(i as i32 + k).rem_euclid(segs as i32) as usize];
+                    l += r.0;
+                    e += r.1;
+                }
+                (l / 11.0, e / 11.0)
+            })
+            .unzip()
+    } else {
+        (Vec::new(), Vec::new())
     };
     for (li, &(dist, hs, hz, freq)) in layers.iter().enumerate() {
         m.begin_chunk();
@@ -1576,6 +1662,21 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
             }
             h + 8.0
         };
+        // (top height, bottom height) of the ring at vertex i (Croatian Coast)
+        let coast_h = |i: usize, a: f32| -> (f32, f32) {
+            let i = i % segs;
+            let land = landness[i];
+            // islands: long humps with open sea between them; none on the nearest layer
+            let n = noise::fbm(a.cos() * freq * 0.9 + 50.0, a.sin() * freq * 0.9, 3, lseed + 77);
+            let (thr, tall) = [(-0.1, 0.22), (0.0, 0.26), (9.0, 0.0)][li];
+            let isl = smoothstep(thr, thr + 0.3, n);
+            let island = isl * (0.35 + 0.65 * (1.0 - (noise::fbm(a.cos() * freq * 3.0, a.sin() * freq * 3.0, 2, lseed + 9)).abs())) * st.hill_amp * hs * tall;
+            let h_sea = water - 3.0 + (island + 3.0) * isl;
+            let h_land = edge_h[i] + (h_at(a) - 8.0) * 0.9 + 6.0;
+            let top = h_sea + (h_land - h_sea) * land;
+            let bottom = (water - 3.0) + (edge_h[i] - 8.0 - (water - 3.0)) * land;
+            (top, bottom)
+        };
         let base = match (li, track.biome) {
             // taiga: dark spruce-covered hills dusted with snow, all the way to the horizon
             (1, Biome::Taiga) => mix(far_c, st.leaves[0], 0.4),
@@ -1586,7 +1687,7 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
         };
         let col_low = mix(shade(base, 0.85), haze, hz + 0.08);
         let col_high = mix(base, haze, hz);
-        let snow = track.biome == Biome::Snow || (li == 0 && !matches!(track.biome, Biome::Desert | Biome::Coast | Biome::CottonSavanna));
+        let snow = track.biome == Biome::Snow || (li == 0 && !matches!(track.biome, Biome::Desert | Biome::Coast | Biome::CottonSavanna | Biome::Croatia));
         for i in 0..segs {
             let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
             let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
@@ -1595,12 +1696,15 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
             let (h0, h1) = (h_at(a0), h_at(a1));
             // `dist` is the layer's offset beyond the terrain edge in this direction
             let (r0a, r1a) = (rect_dist(a0) + dist, rect_dist(a1) + dist);
+            let ((h0, b0), (h1, b1)) = if croatia { (coast_h(i, a0), coast_h(i + 1, a1)) } else { ((h0, -30.0), (h1, -30.0)) };
             let top0 = center + d0 * r0a + Vec3::Y * h0;
             let top1 = center + d1 * r1a + Vec3::Y * h1;
-            let mid0 = center + d0 * (r0a - 25.0) + Vec3::Y * (h0 * 0.45);
-            let mid1 = center + d1 * (r1a - 25.0) + Vec3::Y * (h1 * 0.45);
-            let bot0 = center + d0 * (r0a - 50.0) + Vec3::Y * -30.0;
-            let bot1 = center + d1 * (r1a - 50.0) + Vec3::Y * -30.0;
+            // halfway up the slope (islands and coast mountains: from their own foot)
+            let mid_y = |h: f32, b: f32| if croatia { b + (h - b) * 0.55 } else { h * 0.45 };
+            let mid0 = center + d0 * (r0a - 25.0) + Vec3::Y * mid_y(h0, b0);
+            let mid1 = center + d1 * (r1a - 25.0) + Vec3::Y * mid_y(h1, b1);
+            let bot0 = center + d0 * (r0a - 50.0) + Vec3::Y * b0;
+            let bot1 = center + d1 * (r1a - 50.0) + Vec3::Y * b1;
             let peak = |h: f32| -> [f32; 3] {
                 let t = smoothstep(st.hill_amp * hs * 0.55, st.hill_amp * hs * 0.85, h);
                 if snow && li == 0 { mix(col_high, mix([0.97, 0.97, 1.0], haze, hz * 0.6), t) } else { col_high }
@@ -1794,6 +1898,8 @@ impl Scene {
         let water_shallow = match track.biome {
             Biome::Snow | Biome::Taiga => [0.62, 0.86, 0.92],
             Biome::Autumn => [0.48, 0.72, 0.68],
+            // the famously clear Adriatic: turquoise over the white pebbles
+            Biome::Croatia => [0.36, 0.86, 0.86],
             _ => [0.45, 0.85, 0.82],
         };
         Scene {
@@ -1812,6 +1918,8 @@ impl Scene {
             sky_horizon: st.sky_horizon,
             water_level: track.water_level,
             water_shallow,
+            // the deep Adriatic blue mirrors more of the sky's zenith
+            water_sky: if track.biome == Biome::Croatia { 0.65 } else { 0.35 },
             grade: {
                 let mut g = grade_for(track.biome);
                 if tod == TimeOfDay::Night {
@@ -1921,7 +2029,7 @@ impl Scene {
         }
         if !skip("water") {
             if let Some(w) = &self.water {
-                gpu.draw_water(w, view, &env, mix(self.sky_horizon, self.sky_top, 0.35), self.water_shallow);
+                gpu.draw_water(w, view, &env, mix(self.sky_horizon, self.sky_top, self.water_sky), self.water_shallow);
             }
         }
         if !skip("road") {

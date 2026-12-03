@@ -292,6 +292,17 @@ pub fn specials() -> Vec<SpecialDef> {
             )
         },
         SpecialDef {
+            look: Look::Golden,
+            finish: FinishScene::Viewpoint,
+            avenues: Vec::new(),
+            moments: vec![postcard(0.07, PropKind::StoneHouse, "A stone village above the cove"), postcard(0.58, PropKind::Lighthouse, "The lighthouse on the point"), fireworks(&["HVALA!", "♥"])],
+            variations: vec![(Look::Golden, Fixed(Clear)), (Look::Day, Fixed(Clear)), (Look::Sunset, Fixed(Clear))],
+            ..base(
+                stage("sp-adriatic", "Adriatic Coast Road", "The coast road above the sea, from cove to lighthouse.", 4807, Biome::Croatia, 4.0, 0, SurfaceMode::Tarmac, Fixed(Clear), EventKind::TimeTrial),
+                "The rally road along the Adriatic: smooth tarmac clinging to the karst hillside, the guardrail and then nothing but a long fall of black pines and white rock down to the turquoise sea. Past the stone villages with their terracotta roofs, the olive groves and the lavender, with sailboats in the coves and islands on the horizon, all the way to the viewpoint by the lighthouse.",
+            )
+        },
+        SpecialDef {
             variations: vec![(Look::Day, Storm)],
             ..base(
                 stage("sp-monsoon", "Monsoon Dash", "Get home before the monsoon breaks.", 9307, Biome::Philippines, 5.0, 1, SurfaceMode::BiomeDefault, Storm, EventKind::TimeTrial),

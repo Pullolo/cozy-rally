@@ -316,6 +316,24 @@ pub enum PropKind {
     RoundHut,
     /// Zebu: humped cattle with long horns (variant 1 lying down chewing, 2 darker)
     Zebu,
+    // --- Croatian Coast
+    /// Mediterranean black pine (~12 m at scale 1): a tall leaning trunk under flat,
+    /// cloud-like layers of dark needles
+    BlackPine,
+    /// Cypress: a slim dark-green column (~9 m at scale 1)
+    Cypress,
+    /// Olive tree: a gnarled, twisting trunk under a silvery-green crown (~5 m at scale 1)
+    Olive,
+    /// Dry stone wall (suhozid), 4 m along local X * scale, knee-to-waist high
+    StoneWall,
+    /// Stone house with a terracotta roof and green shutters, the door (-Z) facing the road.
+    /// Variant 0 a cottage, 1 a two-storey house with a balcony, 2 a little chapel with a
+    /// bell gable
+    StoneHouse,
+    /// Sailboat on the sea (stands on the water level; variant picks the trim)
+    Sailboat,
+    /// Rows of lavender in bloom (~6 x 4 m * scale, rows along local X)
+    Lavender,
 }
 
 /// Lamp head position on a `PropKind::LampPost` in prop-local metres (before scale)
@@ -341,6 +359,7 @@ impl PropKind {
             PropKind::Sheep | PropKind::Pumpkin | PropKind::Beehive => 1.0 * scale,
             PropKind::Cow | PropKind::Deer | PropKind::Snowman => 1.6 * scale,
             PropKind::Camper | PropKind::HayWagon | PropKind::Boat => 2.4 * scale,
+            PropKind::StoneWall => 1.0 * scale,
             _ => 6.0 * scale.max(1.0),
         }
     }
@@ -581,6 +600,13 @@ fn natural_height(style: &BiomeStyle, biome: Biome, seed: u32, x: f32, z: f32) -
             let dome = smoothstep(0.36, 0.72, noise::fbm(x * f * 1.3, z * f * 1.3, 2, seed + 89));
             base * 0.5 + swell + dome * dome * style.hill_amp * 1.8 + detail * 0.5
         }
+        Biome::Croatia => {
+            // karst: rough limestone hills, sharp ridges and rocky knolls (the coast itself,
+            // hills falling to the sea, comes from `coast::CoastField` once the road is known)
+            let m = noise::ridged(x * f * 0.9, z * f * 0.9, 3, seed + 97) * style.hill_amp * 0.6;
+            let knoll = noise::fbm(x * f * 4.0, z * f * 4.0, 2, seed + 101) * style.hill_amp * 0.1;
+            base * 0.7 + m + knoll + detail * 1.4
+        }
         _ => base + detail,
     }
 }
@@ -618,6 +644,15 @@ fn terrace_steps(h: f32) -> f32 {
     // jagged blocks, wider ones follow the contour in smooth bands
     let step = 2.6;
     (h / step).floor() * step + smoothstep(0.5, 1.0, (h / step).fract()) * step
+}
+
+fn min_of(v: &[f32]) -> f32 {
+    v.iter().cloned().fold(f32::MAX, f32::min)
+}
+
+/// How far the water lies below the lowest point of the road
+fn sea_below(biome: Biome) -> f32 {
+    if biome == Biome::Croatia { crate::coast::SEA_BELOW_ROAD } else { 2.2 }
 }
 
 /// Plowed snowbank beside a taiga road: extra height `d` metres beyond the paved verge
@@ -767,6 +802,8 @@ impl Track {
         let nx = ((max.x - min.x) / cell).ceil() as usize + 1;
         let nz = ((max.y - min.y) / cell).ceil() as usize + 1;
         let mut hf = Heightfield::new(min, cell, nx, nz);
+        // Croatian Coast: the land falls to the sea outside the loop
+        let coast = (biome == Biome::Croatia).then(|| crate::coast::CoastField::build(&pts, &elev, true, min, max, min_of(&elev) - sea_below(biome), noise_seed));
         let road_zone = BLEND + half_w_base + 1.5 + SHOULDER;
         let mut candidates: Vec<(usize, f32)> = Vec::with_capacity(64);
         for iz in 0..nz {
@@ -774,6 +811,7 @@ impl Track {
                 let x = min.x + ix as f32 * cell;
                 let z = min.y + iz as f32 * cell;
                 let nat = natural_height(&style, biome, noise_seed, x, z);
+                let nat = coast.as_ref().map_or(nat, |c| c.shape(nat, x, z));
                 let q = Vec2::new(x, z);
                 candidates.clear();
                 grid.for_each_near(q, road_zone, |j| {
@@ -829,8 +867,7 @@ impl Track {
 
         // water
         let water_level = if style.has_water {
-            let min_road = elev.iter().cloned().fold(f32::MAX, f32::min);
-            Some(min_road - 2.2)
+            Some(min_of(&elev) - sea_below(biome))
         } else {
             None
         };
@@ -2019,6 +2056,12 @@ impl Track {
         let nx = ((max.x - min.x) / cell).ceil() as usize + 1;
         let nz = ((max.y - min.y) / cell).ceil() as usize + 1;
         let mut hf = Heightfield::new(min, cell, nx, nz);
+        // Croatian Coast: hills falling to the sea on the outer side of the stage
+        let coast = (biome == Biome::Croatia).then(|| crate::coast::CoastField::build(&pts, &elev, false, min, max, min_of(&elev) - sea_below(biome), noise_seed));
+        let nat = |x: f32, z: f32| {
+            let h = nat(x, z);
+            coast.as_ref().map_or(h, |c| c.shape(h, x, z))
+        };
         // coarse natural heights every 4 cells (10 m)
         let cs = 4usize;
         let cnx = nx / cs + 2;
@@ -2098,8 +2141,7 @@ impl Track {
             }
         }
         let water_level = if style.has_water {
-            let min_road = elev.iter().cloned().fold(f32::MAX, f32::min);
-            Some(min_road - 2.2)
+            Some(min_of(&elev) - sea_below(biome))
         } else {
             None
         };
@@ -2226,6 +2268,9 @@ impl<'a> PropPlacer<'a> {
         pp.roadside(rng);
         pp.paddies(rng);
         pp.cotton_fields(rng);
+        pp.coast_rails();
+        pp.lighthouses(rng);
+        pp.sailboats(rng);
         pp.scatter(rng, noise_seed);
         if pp.open() {
             pp.jump_crowds(rng);
@@ -2540,6 +2585,15 @@ impl<'a> PropPlacer<'a> {
         if self.clearance(p) < radius + 1.5 || self.under_water(p.y, 0.4) || self.blocked(p, radius) {
             return false;
         }
+        // Croatian Coast: no houses hanging on the cliffs
+        let p = if self.t.biome == Biome::Croatia {
+            match self.footprint(p, radius * 0.7, 2.2) {
+                Some(y) => Vec3::new(p.x, y, p.z),
+                None => return false,
+            }
+        } else {
+            p
+        };
         let s = self.smp(i);
         let to_road = ((s.pos - p) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
         // fronts (local -Z) look at the road
@@ -2704,10 +2758,13 @@ impl<'a> PropPlacer<'a> {
                     let lat = side * (self.edge(j) + rng.range(11.0, 15.0));
                     let tropical = matches!(self.t.biome, Biome::Philippines | Biome::RiceTerraces);
                     let savanna = self.t.biome == Biome::CottonSavanna;
+                    let croatia = self.t.biome == Biome::Croatia;
                     let kind = if tropical {
                         PropKind::BahayKubo
                     } else if savanna {
                         PropKind::RoundHut
+                    } else if croatia {
+                        PropKind::StoneHouse
                     } else if rng.chance(0.85) {
                         PropKind::Cottage
                     } else {
@@ -2721,6 +2778,9 @@ impl<'a> PropPlacer<'a> {
                         rng.chance(0.3) as u8
                     } else if savanna {
                         rng.chance(0.3) as u8
+                    } else if croatia {
+                        // stone houses, the village chapel by the road
+                        if k == 0 && side > 0.0 { 2 } else { rng.chance(0.45) as u8 }
                     } else {
                         rng.range_i(0, 3) as u8
                     };
@@ -2728,6 +2788,7 @@ impl<'a> PropPlacer<'a> {
                         PropKind::Cottage => 3.6,
                         PropKind::BahayKubo => 3.2,
                         PropKind::RoundHut => 2.8,
+                        PropKind::StoneHouse => 3.6,
                         _ => 4.6,
                     };
                     if self.beside_facing(kind, j, lat, rng.range(-2.0, 2.0), r, variant) {
@@ -2757,6 +2818,19 @@ impl<'a> PropPlacer<'a> {
                                 let q = self.beside(j, side * (self.edge(j) + 5.5), rng.range(-5.0, 5.0));
                                 self.push(PropKind::Zebu, q, rng.range(0.0, 6.28), rng.range(0.9, 1.05), 0.0, rng.range_i(0, 3) as u8);
                             }
+                            continue;
+                        }
+                        if croatia {
+                            // a cypress by the gate, an olive tree, a dry stone garden wall
+                            let q = self.beside(j, side * (self.edge(j) + 6.5), rng.range(3.5, 5.5) * if rng.chance(0.5) { 1.0 } else { -1.0 });
+                            if self.clearance(q) > 5.0 {
+                                self.push(PropKind::Cypress, q, rng.range(0.0, 6.28), rng.range(0.8, 1.1), 0.35, 0);
+                            }
+                            let q = self.beside(j, side * (self.edge(j) + 17.0), rng.range(-6.0, 6.0));
+                            if self.clearance(q) > 12.0 && !self.under_water(q.y, 0.4) {
+                                self.push(PropKind::Olive, q, rng.range(0.0, 6.28), rng.range(0.8, 1.1), 0.4, rng.range_i(0, 3) as u8);
+                            }
+                            self.along(PropKind::StoneWall, j - 2, side * (self.edge(j) + 5.5), 0, 4.0);
                             continue;
                         }
                         // garden fence + flowers in front
@@ -3228,6 +3302,33 @@ impl<'a> PropPlacer<'a> {
                     self.around(rng, c, Sheep, 3, 9.0, 14.0, 0.0, (0.9, 1.1), 12.0);
                     self.around(rng, c, Palm, 2, 6.0, 9.0, 0.45, (0.9, 1.2), 12.0);
                 }
+                (Biome::Croatia, 0) => {
+                    // a stone farmhouse in its olive grove, lavender rows, Pag sheep
+                    self.push(StoneHouse, c, face, 1.0, 3.6, (v % 2) as u8);
+                    self.around(rng, c, Olive, 5, 7.0, 15.0, 0.4, (0.8, 1.15), 12.0);
+                    self.around(rng, c, Lavender, 2, 7.0, 10.0, 0.0, (0.9, 1.1), 10.0);
+                    self.around(rng, c, Sheep, 3, 10.0, 16.0, 0.0, (0.9, 1.1), 12.0);
+                }
+                (Biome::Croatia, 1) => {
+                    // a little chapel on the hill between cypresses, the village come to watch
+                    self.push(StoneHouse, c, face, 1.0, 3.4, 2);
+                    self.around(rng, c, Cypress, 3, 5.5, 8.0, 0.35, (0.9, 1.2), 10.0);
+                    self.around(rng, c, BlackPine, 1, 10.0, 14.0, 0.4, (0.9, 1.2), 14.0);
+                    self.around(rng, c, Olive, 2, 8.0, 12.0, 0.4, (0.8, 1.0), 12.0);
+                }
+                (Biome::Croatia, _) => {
+                    // below the road a villa looking out to sea under its pines; up in the
+                    // karst, a lavender farm (the lighthouses stand on the shore: `lighthouses`)
+                    if base_y < s.pos.y - 2.0 {
+                        self.push(StoneHouse, c, face, 1.0, 3.6, 1);
+                        self.around(rng, c, BlackPine, 2, 8.0, 13.0, 0.4, (0.9, 1.2), 12.0);
+                        self.around(rng, c, Olive, 2, 7.0, 11.0, 0.4, (0.8, 1.0), 12.0);
+                    } else {
+                        self.push(StoneHouse, c, face, 1.0, 3.6, 0);
+                        self.around(rng, c, Lavender, 4, 6.0, 12.0, 0.0, (0.9, 1.1), 10.0);
+                        self.around(rng, c, Cypress, 1, 5.0, 7.0, 0.35, (0.9, 1.1), 10.0);
+                    }
+                }
                 (Biome::Forest, 0) => {
                     // forester's hut with a woodpile
                     self.push(SkiCabin, c, face, 1.0, 3.8, v);
@@ -3359,11 +3460,120 @@ impl<'a> PropPlacer<'a> {
                 if y < w - 1.5 && y > w - 6.0 && boats < 6 && self.clearance(p) > 15.0 {
                     self.push(PropKind::Boat, Vec3::new(x, w, z), rng.range(0.0, 6.28), rng.range(0.9, 1.2), 0.0, rng.range_i(0, 6) as u8);
                     boats += 1;
-                } else if biome == Biome::Coast && y > w + 0.3 && y < w + 1.4 && umbrellas < 10 && self.clearance(p) > 8.0 {
+                } else if matches!(biome, Biome::Coast | Biome::Croatia) && y > w + 0.3 && y < w + 1.4 && umbrellas < 10 && self.clearance(p) > 8.0 {
                     self.push(PropKind::BeachUmbrella, p, rng.range(0.0, 6.28), 1.0, 0.0, rng.range_i(0, 6) as u8);
                     umbrellas += 1;
                 }
             }
+        }
+    }
+
+    /// Croatian Coast: steel guardrails along the verge wherever the hillside drops away
+    /// toward the sea, the way the real coast roads are lined
+    fn coast_rails(&mut self) {
+        if self.t.biome != Biome::Croatia {
+            return;
+        }
+        let n = self.n() as isize;
+        let (lo, hi) = if self.open() {
+            let f = self.finish_idx();
+            (((self.t.start_s / SAMPLE_SPACING) as isize - 20).max(0), (f + 20).min(n - 3))
+        } else {
+            (0, n)
+        };
+        let mut i = lo;
+        while i < hi {
+            let s = self.smp(i);
+            for side in [-1.0f32, 1.0] {
+                // the ground 2.5 m lower 14 m out from the verge, here or just before / after
+                let drop = |k: isize| self.beside(i + k, side * (self.edge(i + k) + 14.0), 0.0).y < self.smp(i + k).pos.y - 2.5;
+                if !(drop(0) || drop(-3) && drop(3)) {
+                    continue;
+                }
+                let lat = side * (self.edge(i) + 0.45);
+                let p = self.beside(i, lat, 0.0);
+                if self.blocked(p, 0.5) || (p.y - s.pos.y).abs() > 0.8 {
+                    continue;
+                }
+                self.along(PropKind::Armco, i, lat, 0, 4.0);
+            }
+            i += 2;
+        }
+    }
+
+    /// Croatian Coast: sailboats out on the bay, between the shore and the islands
+    /// Croatian Coast: a lighthouse or two on low points of the shore, white towers with the
+    /// sea on three sides, seen from the road above
+    fn lighthouses(&mut self, rng: &mut Rng) {
+        if self.t.biome != Biome::Croatia {
+            return;
+        }
+        let Some(w) = self.t.water_level else { return };
+        let hf = &self.t.terrain;
+        let (o, size) = (hf.origin, hf.size());
+        let want = 1 + ((self.t.length / 2500.0) as usize).min(2);
+        let mut placed: Vec<Vec3> = Vec::new();
+        for _ in 0..6000 {
+            if placed.len() >= want {
+                break;
+            }
+            let x = o.x + rng.range(0.05, 0.95) * size.x;
+            let z = o.y + rng.range(0.05, 0.95) * size.y;
+            let g = self.ground(x, z);
+            if !(w + 0.8..w + 14.0).contains(&g) {
+                continue;
+            }
+            // a point: water close by on at least two sides
+            let wet = (0..8).filter(|k| {
+                let a = *k as f32 * std::f32::consts::FRAC_PI_4;
+                self.ground(x + a.cos() * 24.0, z + a.sin() * 24.0) < w - 0.3
+            });
+            if wet.count() < 2 {
+                continue;
+            }
+            let d = self.t.road_distance(x, z);
+            if !(45.0..280.0).contains(&d) {
+                continue;
+            }
+            let p = Vec3::new(x, g, z);
+            if placed.iter().any(|q| q.distance(p) < 500.0) || self.blocked(p, 6.0) {
+                continue;
+            }
+            let Some(base_y) = self.footprint(p, 2.0, 6.0) else { continue };
+            let c = Vec3::new(x, base_y, z);
+            self.push(PropKind::Lighthouse, c, rng.range(0.0, 6.28), 1.0, 2.4, 0);
+            self.around(rng, c, PropKind::Rock, 3, 4.0, 8.0, 0.6, (0.8, 1.4), 10.0);
+            placed.push(c);
+        }
+    }
+
+    fn sailboats(&mut self, rng: &mut Rng) {
+        if self.t.biome != Biome::Croatia {
+            return;
+        }
+        let Some(w) = self.t.water_level else { return };
+        let hf = &self.t.terrain;
+        let want = ((self.t.length / 110.0) as usize).clamp(10, 60);
+        let mut placed: Vec<Vec3> = Vec::new();
+        for _ in 0..5000 {
+            if placed.len() >= want {
+                break;
+            }
+            let x = hf.origin.x + rng.range(0.04, 0.96) * hf.size().x;
+            let z = hf.origin.y + rng.range(0.04, 0.96) * hf.size().y;
+            if self.ground(x, z) > w - 4.0 {
+                continue;
+            }
+            let d = self.t.road_distance(x, z);
+            if !(40.0..360.0).contains(&d) {
+                continue;
+            }
+            let p = Vec3::new(x, w, z);
+            if placed.iter().any(|q| q.distance(p) < 40.0) {
+                continue;
+            }
+            self.push(PropKind::Sailboat, p, rng.range(0.0, 6.28), rng.range(0.85, 1.3), 0.0, rng.range_i(0, 6) as u8);
+            placed.push(p);
         }
     }
 
@@ -3387,7 +3597,9 @@ impl<'a> PropPlacer<'a> {
                 let d = (b - a) * Vec3::new(1.0, 0.0, 1.0);
                 if self.clearance(mid) > 3.0 && !self.blocked(mid, 1.0) && !self.under_water(mid.y, 0.3) {
                     let y = self.ground(mid.x, mid.z);
-                    self.push(PropKind::Fence, Vec3::new(mid.x, y, mid.z), yaw_along(d.normalize_or_zero()), d.length() / 4.0, 0.0, (i / 40) as u8);
+                    // Croatia: dry stone walls (suhozid) instead of wooden fences
+                    let kind = if biome == Biome::Croatia { PropKind::StoneWall } else { PropKind::Fence };
+                    self.push(kind, Vec3::new(mid.x, y, mid.z), yaw_along(d.normalize_or_zero()), d.length() / 4.0, 0.0, (i / 40) as u8);
                 }
             }
             i += 2;
@@ -3555,6 +3767,10 @@ impl<'a> PropPlacer<'a> {
                     Biome::RiceTerraces => {
                         if r < 0.6 { PropKind::Grass } else if r < 0.8 { PropKind::Flowers } else if r < 0.95 { PropKind::Bush } else { PropKind::Banana }
                     }
+                    // dry grass, white karst stones, lavender, sage and broom
+                    Biome::Croatia => {
+                        if r < 0.4 { PropKind::Grass } else if r < 0.58 { PropKind::Rock } else if r < 0.74 { PropKind::Flowers } else if r < 0.92 { PropKind::Bush } else { PropKind::Lavender }
+                    }
                     // dry golden grass, thorny scrub, laterite stones
                     Biome::CottonSavanna => {
                         if r < 0.65 { PropKind::Grass } else if r < 0.8 { PropKind::Bush } else if r < 0.92 { PropKind::Rock } else { PropKind::Flowers }
@@ -3572,6 +3788,7 @@ impl<'a> PropPlacer<'a> {
                     PropKind::SnowSpruce => (rng.range(0.12, 0.22), 0.0),
                     PropKind::Shrine => (1.0, 0.0),
                     PropKind::Banana => (rng.range(0.6, 0.9), 0.0),
+                    PropKind::Lavender => (rng.range(0.35, 0.55), 0.0),
                     _ => (rng.range(0.8, 1.3), 0.0),
                 };
                 self.push(kind, p, rng.range(0.0, 6.28), scale, radius, rng.range_i(0, 3) as u8);
@@ -3619,6 +3836,10 @@ impl<'a> PropPlacer<'a> {
                     // closed woods: the forest stands right behind the verge
                     density = (density * 1.3 + 0.22).min(0.95);
                 }
+                if biome == Biome::Croatia {
+                    // pines, olives and maquis crowd the karst slopes above and below the road
+                    density = (density * 1.4 + 0.16).min(0.8);
+                }
                 if biome == Biome::Taiga {
                     // endless spruce: dense everywhere, a wall of trees behind the snowbanks
                     density = (density * 1.35 + 0.28).min(0.95);
@@ -3649,7 +3870,12 @@ impl<'a> PropPlacer<'a> {
                 let r = rng.f32();
                 use PropKind::*;
                 let kind = if steep {
-                    Rock
+                    // Croatian Coast: pines and maquis clinging to the limestone cliffs
+                    if biome == Biome::Croatia && nrm.y > 0.5 {
+                        if r < 0.35 { Rock } else if r < 0.75 { Bush } else { BlackPine }
+                    } else {
+                        Rock
+                    }
                 } else {
                     match biome {
                         Biome::Meadow => {
@@ -3680,6 +3906,11 @@ impl<'a> PropPlacer<'a> {
                             // the terraces themselves: paddies on the flats, a few trees
                             if r < 0.03 { Rock } else if r < 0.12 { Tree } else if r < 0.18 { Palm } else if r < 0.26 { Banana } else if r < 0.36 { Bush } else { Grass }
                         }
+                        Biome::Croatia => {
+                            // karst garrigue: black pines, olives, a cypress here and there,
+                            // maquis scrub and pale limestone everywhere
+                            if r < 0.14 { Rock } else if r < 0.42 { BlackPine } else if r < 0.47 { Cypress } else if r < 0.58 { Olive } else if r < 0.76 { Bush } else if r < 0.79 { Lavender } else if r < 0.84 { Flowers } else { Grass }
+                        }
                         Biome::CottonSavanna => {
                             // open grassland: lone acacias and baobabs, thorn bushes
                             if r < 0.05 { Rock } else if r < 0.2 { Acacia } else if r < 0.26 { Baobab } else if r < 0.46 { Bush } else if r < 0.5 { Flowers } else { Grass }
@@ -3689,7 +3920,9 @@ impl<'a> PropPlacer<'a> {
                         }
                     }
                 };
-                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak | Baobab | Acacia);
+                // lavender rows only on level ground
+                let kind = if kind == Lavender && nrm.y < 0.96 { Bush } else { kind };
+                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak | Baobab | Acacia | BlackPine | Cypress | Olive);
                 // forest / taiga: the big trunks stand close to the road (like a real forest
                 // stage); in the taiga right behind the snowbank
                 let tall_gap = match biome {
@@ -3706,6 +3939,10 @@ impl<'a> PropPlacer<'a> {
                     WheatField => rng.range(0.9, 1.4),
                     Oak => rng.range(0.75, 1.1),
                     Baobab => rng.range(0.75, 1.15),
+                    BlackPine => rng.range(0.75, 1.25),
+                    Cypress => rng.range(0.8, 1.3),
+                    Olive => rng.range(0.8, 1.2),
+                    Lavender => rng.range(0.7, 1.0),
                     Snowman => 1.0,
                     _ => rng.range(0.8, 1.45),
                 };
@@ -3715,6 +3952,9 @@ impl<'a> PropPlacer<'a> {
                     Oak => 0.9 * scale,
                     Baobab => 1.5 * scale,
                     Acacia => 0.3 * scale,
+                    BlackPine => 0.4 * scale,
+                    Cypress => 0.35 * scale,
+                    Olive => 0.4 * scale,
                     Spruce => 0.45 * scale,
                     SnowSpruce => 0.45 * scale,
                     SnowPine => 0.4 * scale,

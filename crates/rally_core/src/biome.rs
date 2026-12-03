@@ -27,10 +27,15 @@ pub enum Biome {
     /// white cotton, baobabs and flat-topped acacias, round mud huts with conical thatch,
     /// zebu herds, granite domes on the horizon, a warm dusty light
     CottonSavanna,
+    /// Croatian coast (in the spirit of the Adriatic rally stages): grippy tarmac hung on
+    /// karst hillsides that fall to a turquoise sea, pale limestone, black pines and cypresses,
+    /// olive groves behind dry stone walls, stone villages with terracotta roofs, sailboats
+    /// and long bare islands on the horizon
+    Croatia,
 }
 
 /// Random-biome picks (`seed % 5`) only draw from the first five so old seeds keep their biome.
-pub const ALL_BIOMES: [Biome; 11] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines, Biome::RiceTerraces, Biome::CottonSavanna];
+pub const ALL_BIOMES: [Biome; 12] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines, Biome::RiceTerraces, Biome::CottonSavanna, Biome::Croatia];
 
 #[derive(Clone, Debug)]
 pub struct BiomeStyle {
@@ -341,6 +346,35 @@ impl Biome {
                 hill_freq: 1.0 / 320.0,
                 has_water: false,
                 tree_density: 0.3,
+            },
+            Biome::Croatia => BiomeStyle {
+                name: "Croatian Coast",
+                // clear Adriatic air: a deep blue sky, a pale hazy horizon over the sea
+                sky_top: [0.22, 0.50, 0.90],
+                sky_horizon: [0.80, 0.89, 0.97],
+                fog: [0.80, 0.88, 0.96],
+                fog_density: 0.0021,
+                sun_dir: [-0.45, 0.70, -0.40],
+                sun_color: [1.05, 1.00, 0.92],
+                ambient: [0.46, 0.50, 0.58],
+                // dry olive-green maquis and sun-bleached grass
+                ground_a: [0.40, 0.53, 0.28],
+                ground_b: [0.54, 0.58, 0.38],
+                // pale karst limestone
+                cliff: [0.80, 0.77, 0.70],
+                road: [0.36, 0.36, 0.39],
+                road_edge: [0.93, 0.93, 0.89],
+                shoulder: [0.56, 0.55, 0.50],
+                water: [0.08, 0.44, 0.72],
+                // black pine, silvery olive, lavender
+                leaves: [[0.17, 0.33, 0.20], [0.48, 0.58, 0.40], [0.66, 0.54, 0.86]],
+                trunk: [0.42, 0.33, 0.26],
+                road_surface: Surface::Asphalt,
+                offroad_surface: Surface::Grass,
+                hill_amp: 30.0,
+                hill_freq: 1.0 / 230.0,
+                has_water: true,
+                tree_density: 0.5,
             },
         }
     }

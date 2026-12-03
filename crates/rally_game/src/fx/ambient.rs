@@ -65,13 +65,15 @@ fn population(b: Biome) -> &'static [(Group, u16)] {
         Biome::RiceTerraces => &[(Group::Gull, 10), (Group::Butterfly, 12), (Group::Sparkle, 40), (Group::Mote, 24), (Group::Firefly, 8)],
         // warm dust motes and wisps of cotton drifting in the dry-season light, birds
         Biome::CottonSavanna => &[(Group::Mote, 60), (Group::Petal, 40), (Group::Butterfly, 6), (Group::Gull, 5), (Group::Firefly, 6)],
+        // the sea glittering below, gulls riding the breeze, butterflies over the lavender
+        Biome::Croatia => &[(Group::Sparkle, 110), (Group::Gull, 12), (Group::Butterfly, 10), (Group::Petal, 30), (Group::Firefly, 6)],
     }
 }
 
 fn near_tree(track: &Track, p: Vec3, r: f32) -> Option<Vec3> {
     let mut best: Option<(f32, Vec3)> = None;
     track.for_each_prop_near(p, r, |pr| {
-        if matches!(pr.kind, PropKind::Tree | PropKind::Oak | PropKind::Pine | PropKind::Bush | PropKind::Palm | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine | PropKind::Acacia | PropKind::Baobab) {
+        if matches!(pr.kind, PropKind::Tree | PropKind::Oak | PropKind::Pine | PropKind::Bush | PropKind::Palm | PropKind::TallTree | PropKind::Spruce | PropKind::SnowSpruce | PropKind::SnowPine | PropKind::Acacia | PropKind::Baobab | PropKind::BlackPine | PropKind::Olive | PropKind::Cypress) {
             let d = pr.pos.distance_squared(p);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((d, pr.pos));
@@ -182,6 +184,9 @@ impl Fx {
                 p.size1 = p.size0;
                 p.color = if self.biome == Biome::Coast {
                     self.rng.pick(&[[1.0, 0.92, 0.5], [1.0, 1.0, 0.95], [1.0, 0.85, 0.6]])
+                } else if self.biome == Biome::Croatia {
+                    // lavender, broom and white rock-rose petals
+                    self.rng.pick(&[[0.82, 0.72, 0.98], [1.0, 0.92, 0.45], [1.0, 1.0, 0.96]])
                 } else {
                     self.rng.pick(&[[1.0, 0.78, 0.84], [1.0, 0.96, 0.97], [1.0, 0.68, 0.76], [1.0, 0.95, 0.75]])
                 };

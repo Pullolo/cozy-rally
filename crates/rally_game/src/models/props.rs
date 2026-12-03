@@ -29,6 +29,7 @@ fn biome_of(style: &BiomeStyle) -> Biome {
         "Philippine Province" => Biome::Philippines,
         "Rice Terraces" => Biome::RiceTerraces,
         "Cotton Savanna" => Biome::CottonSavanna,
+        "Croatian Coast" => Biome::Croatia,
         _ => Biome::Meadow,
     }
 }
@@ -2008,6 +2009,13 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         Acacia => acacia(m, &f, p, style),
         RoundHut => round_hut(m, &f, p),
         Zebu => zebu(m, &f, p),
+        BlackPine => black_pine(m, &f, p, style),
+        Cypress => cypress(m, &f, p, style),
+        Olive => olive(m, &f, p, style),
+        StoneWall => stone_wall(m, &f),
+        StoneHouse => stone_house(m, &f, p),
+        Sailboat => sailboat(m, &f, p),
+        Lavender => lavender(m, &f, p),
     }
 }
 
@@ -2900,9 +2908,310 @@ pub fn catalogue_kinds(b: Biome) -> Vec<(PropKind, u8)> {
         Biome::Poland => &[(Oak, 0), (StorkNest, 0), (StorkNest, 1), (Shrine, 0), (WheatField, 0), (Cottage, 0), (Cottage, 1), (Barn, 0), (Windmill, 0), (Church, 0), (WeddingGate, 0), (Cow, 0)],
         Biome::RiceTerraces => &[(RicePaddy, 0), (RicePaddy, 1), (RicePaddy, 2), (BahayKubo, 2), (Carabao, 0), (Banana, 0), (Palm, 0)],
         Biome::CottonSavanna => &[(CottonField, 0), (CottonField, 1), (CottonField, 2), (Baobab, 0), (Baobab, 1), (Acacia, 0), (RoundHut, 0), (RoundHut, 1), (Zebu, 0), (Zebu, 1), (Zebu, 2)],
+        Biome::Croatia => &[(BlackPine, 0), (BlackPine, 1), (Cypress, 0), (Olive, 0), (Olive, 2), (StoneWall, 0), (StoneHouse, 0), (StoneHouse, 1), (StoneHouse, 2), (Sailboat, 0), (Sailboat, 1), (Lavender, 0), (Lighthouse, 0), (Sheep, 0)],
         Biome::Philippines => &[(Palm, 0), (Banana, 0), (BahayKubo, 0), (BahayKubo, 1), (Carabao, 0), (Carabao, 1), (Jeepney, 0), (Jeepney, 1), (Jeepney, 2), (Church, 1)],
         Biome::Taiga => &[(SnowSpruce, 0), (SnowSpruce, 1), (SnowPine, 0), (SnowPine, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (FrozenPond, 0), (Reindeer, 0), (Reindeer, 1), (Campfire, 1), (Campfire, 3)],
     };
     v.extend_from_slice(special);
     v
+}
+
+// ------------------------------------------------------------------ Croatian Coast
+
+/// Sun-bleached karst limestone (walls, houses)
+const LIMESTONE: [f32; 3] = [0.88, 0.85, 0.77];
+const TERRACOTTA: [f32; 3] = [0.82, 0.44, 0.28];
+/// Dalmatian green shutters
+const SHUTTER: [f32; 3] = [0.26, 0.50, 0.38];
+
+/// Mediterranean black pine: a tall, slightly leaning trunk whose branches carry flat,
+/// cloud-like pads of dark needles, layered down the upper trunk (the pines above the sea on
+/// the coast roads)
+fn black_pine(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let bark = shade([0.48, 0.38, 0.32], 0.9 + 0.15 * f.r(1.0));
+    let a = f.r(2.0) * TAU;
+    let lean = Vec3::new(a.cos(), 0.0, a.sin()) * (0.4 + 0.8 * f.r(3.0));
+    let h = 6.8 + 1.8 * f.r(4.0);
+    let mid = Vec3::Y * (h * 0.55) + lean * 0.45;
+    let top = Vec3::Y * h + lean;
+    m.frustum(f.at(0.0, 0.3, 0.0), 0.4, 0.27, 0.3, 6, rgb(shade(bark, 0.9)), rgb(bark));
+    m.beam(f.p(0.0, 0.0, 0.0), f.p_v(mid), 0.4, rgb(bark));
+    m.beam(f.p_v(mid), f.p_v(top), 0.3, rgb(shade(bark, 1.05)));
+    let c = shade(style.leaves[0], 0.95 + 0.1 * f.r(5.0));
+    let pads = 5 + p.variant as usize % 2;
+    let mut tips = Vec::with_capacity(pads);
+    for k in 0..pads {
+        let kf = k as f32;
+        let a = kf / pads as f32 * TAU + f.r(kf + 7.0) * 0.9;
+        // lower pads reach further out, the crown narrows to the top
+        let y = h - 3.4 + 3.2 * (kf / pads as f32) + f.r(kf + 13.0) * 0.8;
+        let out = (1.4 + f.r(kf + 11.0) * 1.4) * (1.25 - 0.4 * (y - (h - 3.4)) / 3.2);
+        let tip = Vec3::new(a.cos() * out, y, a.sin() * out) + lean * (y / h);
+        let from = Vec3::Y * (y - 1.2) + lean * ((y - 1.2) / h);
+        m.beam(f.p_v(from), f.p_v(tip), 0.16, rgb(bark));
+        tips.push(tip);
+    }
+    let mk = m.mark();
+    for (k, tip) in tips.iter().enumerate() {
+        let r = 1.6 + f.r(k as f32 + 17.0) * 0.9;
+        let pc = shade(c, 0.88 + 0.16 * f.r(k as f32 + 19.0));
+        m.blob(f.at(tip.x, tip.y + 0.2, tip.z), Vec3::new(r, 0.62, r * 0.9), 2, 8, rgb(pc));
+        // sunlit top of the pad
+        m.blob(f.at(tip.x + 0.2, tip.y + 0.62, tip.z - 0.1), Vec3::new(r * 0.68, 0.36, r * 0.62), 2, 7, rgb(shade(pc, 1.14)));
+    }
+    m.blob(f.at(top.x, top.y + 0.4, top.z), Vec3::new(2.4, 0.75, 2.2), 2, 9, rgb(shade(c, 1.04)));
+    m.blob(f.at(top.x - 0.3, top.y + 0.95, top.z + 0.2), Vec3::new(1.6, 0.45, 1.5), 2, 8, rgb(shade(c, 1.16)));
+    sway_up(m, mk, f.pos.y, (h - 3.5) * f.s, 4.5 * f.s, 0.3);
+}
+
+/// Cypress: a slim dark flame of a tree, by chapels, cemeteries and garden gates
+fn cypress(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
+    let h = 7.5 + 2.0 * f.r(1.0);
+    let trunk = rgb(shade(style.trunk, 0.85));
+    m.frustum(f.at(0.0, 0.4, 0.0), 0.2, 0.15, 0.4, 5, trunk, trunk);
+    let c = shade(mix(style.leaves[0], [0.12, 0.26, 0.16], 0.5), 0.92 + 0.12 * f.r(2.0));
+    let mk = m.mark();
+    m.blob(f.at(0.0, h * 0.4, 0.0), Vec3::new(0.95, h * 0.38, 0.95), 4, 8, rgb(c));
+    m.frustum(f.at(0.0, h * 0.78, 0.0), 0.72, 0.04, h * 0.2, 8, rgb(shade(c, 1.07)), rgb(c));
+    // a few tufts so the column isn't a perfect spindle
+    for k in 0..3 {
+        let a = k as f32 * 2.2 + f.seed;
+        let y = h * (0.3 + 0.16 * k as f32);
+        m.blob(f.at(a.cos() * 0.6, y, a.sin() * 0.6), Vec3::new(0.45, 0.9, 0.45), 2, 6, rgb(shade(c, 0.94 + 0.06 * k as f32)));
+    }
+    sway_up(m, mk, f.pos.y, h * 0.35 * f.s, h * 0.65 * f.s, 0.25);
+}
+
+/// Olive tree: a gnarled, twisting grey trunk under a loose silver-green crown
+fn olive(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let bark = [0.52, 0.47, 0.42];
+    let a = f.r(1.0) * TAU;
+    let (ca, sa) = (a.cos(), a.sin());
+    let knee = Vec3::new(ca * 0.45, 1.1, sa * 0.45);
+    m.blob(f.at(0.0, 0.25, 0.0), Vec3::new(0.6, 0.35, 0.55), 2, 6, rgb(shade(bark, 0.88)));
+    m.beam(f.p(0.0, 0.0, 0.0), f.p_v(knee), 0.46, rgb(bark));
+    m.beam(f.p(-ca * 0.15, 0.0, -sa * 0.15), f.p_v(knee + Vec3::new(-0.3, 0.2, 0.2)), 0.3, rgb(shade(bark, 0.92)));
+    let tips = [Vec3::new(ca * 1.5 - 0.3, 2.5, sa * 1.5), Vec3::new(-ca * 1.0, 2.7, -sa * 1.0 + 0.4), Vec3::new(sa * 0.6, 3.0, -ca * 0.6)];
+    for t in tips {
+        m.beam(f.p_v(knee), f.p_v(t), 0.22, rgb(shade(bark, 1.04)));
+    }
+    let c0 = style.leaves[1];
+    let silver = mix(c0, [0.80, 0.84, 0.74], 0.3);
+    let mk = m.mark();
+    for (k, t) in tips.iter().enumerate() {
+        let col = shade(if k % 2 == 0 { c0 } else { silver }, 0.95 + 0.1 * f.r(k as f32 + 3.0));
+        m.blob(f.at(t.x, t.y + 0.45, t.z), Vec3::new(1.45, 0.9, 1.35), 2, 7, rgb(col));
+    }
+    m.blob(f.at(0.1, 3.7, 0.0), Vec3::new(1.35, 0.75, 1.25), 2, 7, rgb(shade(silver, 1.05)));
+    sway_up(m, mk, f.pos.y, 2.0 * f.s, 2.5 * f.s, 0.35);
+    if p.variant % 3 == 2 {
+        // a net spread under the tree for the olive harvest
+        m.quad(f.p(-2.2, 0.04, -2.0), f.p(2.2, 0.04, -2.0), f.p(2.2, 0.04, 2.0), f.p(-2.2, 0.04, 2.0), rgb([0.34, 0.56, 0.40]));
+    }
+}
+
+/// Dry stone wall (suhozid): pale limestone stacked without mortar, a row of rough capstones
+fn stone_wall(m: &mut MeshBuilder, f: &Frame) {
+    let grey = [0.80, 0.80, 0.77];
+    let c = shade(grey, 0.88 + 0.1 * f.r(1.0));
+    m.cube(f.at(0.0, 0.2, 0.0), Vec3::new(2.05, 0.22, 0.36), rgb(shade(c, 0.94)));
+    m.cube(f.at(0.0, 0.58, 0.0), Vec3::new(2.03, 0.2, 0.29), rgb(c));
+    let mut x = -2.0;
+    let mut k = 0.0;
+    while x < 1.95 {
+        let w = (0.35 + 0.35 * f.r(k + 2.0)).min(2.0 - x);
+        let hh = 0.09 + 0.07 * f.r(k + 5.0);
+        let col = shade(grey, 0.84 + 0.2 * f.r(k + 9.0));
+        m.cube(f.at(x + w * 0.5, 0.78 + hh, (f.r(k + 7.0) - 0.5) * 0.08), Vec3::new(w * 0.5 - 0.02, hh, 0.23), rgb(col));
+        x += w;
+        k += 1.0;
+    }
+    // a few big stones standing proud of both faces
+    for j in 0..4 {
+        let jf = j as f32;
+        let sz = if j % 2 == 0 { -1.0 } else { 1.0 };
+        let col = shade(grey, 0.82 + 0.2 * f.r(jf + 21.0));
+        m.cube(f.at(-1.5 + jf + f.r(jf + 23.0) * 0.4, 0.3 + f.r(jf + 25.0) * 0.3, sz * 0.31), Vec3::new(0.24, 0.13, 0.06), rgb(col));
+    }
+}
+
+/// Stone house with a terracotta roof (variant 0 cottage with a vine pergola, 1 two storeys
+/// with a balcony, 2 a chapel with a bell gable); the door (-Z) faces the road
+fn stone_house(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let v = p.variant % 3;
+    if v == 2 {
+        chapel(m, f);
+        return;
+    }
+    let wall = shade(LIMESTONE, 0.93 + 0.08 * f.r(1.0));
+    let roof = shade(TERRACOTTA, 0.9 + 0.14 * f.r(2.0));
+    let two = v == 1;
+    let (hx, hz, h) = if two { (3.1, 2.6, 5.0) } else { (2.9, 2.3, 2.7) };
+    let glass = [0.42, 0.52, 0.62];
+    plinth(m, f, hx, hz);
+    m.cube(f.at(0.0, h * 0.5, 0.0), Vec3::new(hx, h * 0.5, hz), rgb(wall));
+    // dressed quoins on the front corners
+    let rows = (h / 0.5) as usize;
+    for sx in [-1.0f32, 1.0] {
+        for k in 0..rows {
+            let long = k % 2 == 0;
+            let q = Vec3::new(if long { 0.26 } else { 0.16 }, 0.23, 0.07);
+            m.cube(f.at(sx * (hx - q.x + 0.02), 0.25 + k as f32 * 0.5, -hz - 0.04), q, rgb(shade(wall, 1.07)));
+        }
+    }
+    gable(m, f, hx, hz, h, h + 1.35, 0.35, roof, wall);
+    m.cube(f.at(-hx * 0.55, h + 1.3, 0.8), Vec3::new(0.28, 0.75, 0.28), rgb(wall));
+    m.cube(f.at(-hx * 0.55, h + 2.1, 0.8), Vec3::new(0.36, 0.1, 0.36), rgb(roof));
+    // door under a stone lintel, geraniums in terracotta pots
+    m.cube(f.at(0.0, 1.0, -hz - 0.04), Vec3::new(0.5, 1.0, 0.05), rgb([0.40, 0.30, 0.22]));
+    m.cube(f.at(0.0, 2.08, -hz - 0.06), Vec3::new(0.66, 0.09, 0.07), rgb(shade(wall, 1.1)));
+    for sx in [-1.0f32, 1.0] {
+        let pot = Vec3::new(sx * 0.95, 0.22, -hz - 0.35);
+        m.frustum(f.at(pot.x, pot.y, pot.z), 0.16, 0.22, 0.22, 6, rgb(TERRACOTTA), rgb(shade(TERRACOTTA, 0.7)));
+        m.blob(f.at(pot.x, 0.6, pot.z), Vec3::new(0.26, 0.22, 0.26), 2, 6, rgb([0.30, 0.52, 0.28]));
+        for k in 0..3 {
+            let a = k as f32 * 2.1 + sx;
+            m.blob(f.at(pot.x + a.cos() * 0.16, 0.74, pot.z + a.sin() * 0.16), Vec3::splat(0.08), 1, 4, rgb([0.92, 0.22, 0.30]));
+        }
+    }
+    let sh = Some(SHUTTER);
+    for sx in [-1.0f32, 1.0] {
+        window(m, f, Vec3::new(sx * 1.85, 1.45, -hz), Vec3::NEG_Z, 0.7, 0.9, WHITE, glass, sh);
+        window(m, f, Vec3::new(sx * 1.4, 1.45, hz), Vec3::Z, 0.7, 0.9, WHITE, glass, sh);
+    }
+    window(m, f, Vec3::new(hx, 1.45, 0.0), Vec3::X, 0.6, 0.8, WHITE, glass, sh);
+    if two {
+        for sx in [-1.0f32, 1.0] {
+            window(m, f, Vec3::new(sx * 1.85, 3.75, -hz), Vec3::NEG_Z, 0.7, 0.9, WHITE, glass, sh);
+            window(m, f, Vec3::new(sx * 1.4, 3.75, hz), Vec3::Z, 0.7, 0.9, WHITE, glass, sh);
+        }
+        // balcony over the door: a stone slab on corbels, iron railing, a french window
+        let z = -hz - 0.55;
+        m.cube(f.at(0.0, 2.75, z), Vec3::new(1.15, 0.07, 0.55), rgb(shade(wall, 1.05)));
+        for sx in [-0.8f32, 0.8] {
+            m.cube(f.at(sx, 2.55, -hz - 0.3), Vec3::new(0.1, 0.13, 0.3), rgb(shade(wall, 0.95)));
+        }
+        let iron = rgb([0.20, 0.22, 0.24]);
+        m.beam(f.p(-1.12, 3.55, z - 0.52), f.p(1.12, 3.55, z - 0.52), 0.05, iron);
+        for k in 0..9 {
+            let x = -1.1 + k as f32 * 0.275;
+            m.beam(f.p(x, 2.8, z - 0.52), f.p(x, 3.55, z - 0.52), 0.035, iron);
+        }
+        for sx in [-1.0f32, 1.0] {
+            m.beam(f.p(sx * 1.12, 3.55, z - 0.52), f.p(sx * 1.12, 3.55, -hz), 0.05, iron);
+        }
+        window(m, f, Vec3::new(0.0, 3.65, -hz), Vec3::NEG_Z, 0.8, 1.4, WHITE, glass, sh);
+    } else {
+        // vine pergola on the sunny side: four posts, beams, a roof of grape leaves
+        let x0 = hx + 0.3;
+        let wood = rgb(WOOD_D);
+        for (x, z) in [(x0, -1.6f32), (x0 + 2.4, -1.6), (x0 + 2.4, 1.6), (x0, 1.6)] {
+            m.beam(f.p(x, 0.0, z), f.p(x, 2.3, z), 0.12, wood);
+        }
+        for z in [-1.6f32, 1.6] {
+            m.beam(f.p(x0 - 0.2, 2.3, z), f.p(x0 + 2.6, 2.3, z), 0.1, wood);
+        }
+        let mk = m.mark();
+        m.blob(f.at(x0 + 1.2, 2.5, 0.0), Vec3::new(1.6, 0.28, 2.0), 2, 8, rgb([0.38, 0.58, 0.26]));
+        m.blob(f.at(x0 + 0.8, 2.62, 0.6), Vec3::new(0.9, 0.2, 0.9), 2, 6, rgb([0.46, 0.64, 0.30]));
+        for k in 0..4 {
+            let a = k as f32 * 1.7;
+            m.blob(f.at(x0 + 1.2 + a.cos() * 1.1, 2.18, a.sin() * 1.3), Vec3::new(0.1, 0.18, 0.1), 1, 4, rgb([0.42, 0.26, 0.46]));
+        }
+        m.sway_since(mk, |_| 0.12);
+        // a table under the vine
+        m.cube(f.at(x0 + 1.2, 0.72, 0.0), Vec3::new(0.5, 0.04, 0.8), rgb(WOOD));
+        m.cube(f.at(x0 + 1.2, 0.36, 0.0), Vec3::new(0.08, 0.36, 0.08), rgb(WOOD_D));
+    }
+}
+
+/// Small stone chapel: nave along local Z, the door (-Z) under a rose window, and on the
+/// front gable a pierced bell-cote (preslica) with its bell and a cross
+fn chapel(m: &mut MeshBuilder, f: &Frame) {
+    let wall = shade(LIMESTONE, 1.0);
+    let roof = shade(TERRACOTTA, 0.95);
+    let (hx, hz, h) = (2.0, 3.2, 3.4);
+    let rh = 1.5;
+    plinth(m, f, hx, hz);
+    m.cube(f.at(0.0, h * 0.5, 0.0), Vec3::new(hx, h * 0.5, hz), rgb(wall));
+    let rf = sub_frame(f, Vec3::ZERO, FRAC_PI_2);
+    gable(m, &rf, hz, hx, h, h + rh, 0.3, roof, wall);
+    // bell-cote standing on the front gable
+    let z = -hz - 0.02;
+    let (b0, b1) = (h + rh - 0.4, h + rh + 1.5);
+    m.cube(f.at(0.0, (b0 + b1) * 0.5, z + 0.15), Vec3::new(0.7, (b1 - b0) * 0.5, 0.16), rgb(wall));
+    m.cube(f.at(0.0, b1 - 0.75, z - 0.02), Vec3::new(0.34, 0.42, 0.03), rgb([0.16, 0.16, 0.2]));
+    m.cube(f.at(0.0, b1 - 0.75, z + 0.32), Vec3::new(0.34, 0.42, 0.03), rgb([0.16, 0.16, 0.2]));
+    m.frustum(f.at(0.0, b1 - 0.75, z + 0.15), 0.12, 0.24, 0.24, 8, rgb([0.78, 0.60, 0.30]), rgb([0.6, 0.45, 0.2]));
+    m.frustum(f.at(0.0, b1 + 0.18, z + 0.15), 0.85, 0.0, 0.2, 4, rgb(roof), rgb(roof));
+    m.beam(f.p(0.0, b1 + 0.35, z + 0.15), f.p(0.0, b1 + 1.05, z + 0.15), 0.07, rgb(DARK));
+    m.beam(f.p(-0.22, b1 + 0.82, z + 0.15), f.p(0.22, b1 + 0.82, z + 0.15), 0.07, rgb(DARK));
+    // door, rose window, slit windows down the sides
+    m.cube(f.at(0.0, 1.1, -hz - 0.04), Vec3::new(0.55, 1.1, 0.05), rgb([0.42, 0.28, 0.20]));
+    m.cube(f.at(0.0, 2.28, -hz - 0.06), Vec3::new(0.72, 0.1, 0.07), rgb(shade(wall, 1.08)));
+    let n = f.base.transform_vector3(Vec3::NEG_Z);
+    m.disc(f.p(0.0, h + 0.45, -hz - 0.05), n, 0.42, 10, rgb(shade(wall, 0.9)));
+    m.disc(f.p(0.0, h + 0.45, -hz - 0.08), n, 0.3, 10, rgb([0.46, 0.56, 0.78]));
+    for sx in [-1.0f32, 1.0] {
+        for zz in [-1.4f32, 1.4] {
+            window(m, f, Vec3::new(sx * hx, 2.1, zz), Vec3::new(sx, 0.0, 0.0), 0.3, 1.0, shade(wall, 1.08), [0.40, 0.48, 0.66], None);
+        }
+    }
+    // stone steps up to the door
+    for k in 0..2 {
+        m.cube(f.at(0.0, 0.05 + k as f32 * 0.12, -hz - 0.6 + k as f32 * 0.25), Vec3::new(0.9, 0.08, 0.35), rgb(STONE));
+    }
+}
+
+/// Sailboat on the sea: a white hull with a coloured stripe, a little cabin, a tall mast;
+/// under sail (heeling a little) or at anchor with the sail furled (variant % 3 == 0)
+fn sailboat(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let trims = [[0.18, 0.34, 0.62], [0.85, 0.30, 0.28], [0.22, 0.52, 0.56], [0.92, 0.72, 0.28], [0.20, 0.22, 0.30], [0.55, 0.40, 0.70]];
+    let trim = trims[p.variant as usize % 6];
+    let sailing = p.variant % 3 != 0;
+    let heel = if sailing { 0.12 } else { 0.0 };
+    let g = Frame { base: f.base * Mat4::from_rotation_z(heel), pos: f.pos, s: f.s, seed: f.seed };
+    let f = &g;
+    let rings: Vec<Vec<Vec3>> = [(-3.4f32, 0.15f32, 0.35f32), (-2.4, 0.95, 0.12), (-0.4, 1.3, 0.0), (1.8, 1.2, 0.04), (3.2, 0.9, 0.18)]
+        .iter()
+        .map(|&(z, w, lift)| [(-w, 0.75), (-w * 0.92, 0.25), (-w * 0.45, -0.35), (w * 0.45, -0.35), (w * 0.92, 0.25), (w, 0.75)].iter().map(|&(x, y)| f.p(x, y + lift - 0.25, z)).collect())
+        .collect();
+    m.loft(&rings, |_, k| rgb(if k == 0 || k == 4 { trim } else { WHITE }), Some(rgb(WHITE)), Some(rgb(WHITE)));
+    m.cube(f.at(0.0, 0.48, 0.0), Vec3::new(1.15, 0.04, 2.8), rgb([0.80, 0.66, 0.48]));
+    m.cube(f.at(0.0, 0.8, 0.3), Vec3::new(0.7, 0.3, 1.0), rgb(WHITE));
+    for sx in [-1.0f32, 1.0] {
+        m.cube(f.at(sx * 0.71, 0.85, 0.3), Vec3::new(0.02, 0.1, 0.6), rgb([0.3, 0.38, 0.48]));
+    }
+    let mast = 9.0;
+    m.beam(f.p(0.0, 0.5, -0.6), f.p(0.0, mast, -0.6), 0.12, rgb([0.86, 0.86, 0.88]));
+    m.beam(f.p(0.0, 1.6, -0.6), f.p(0.0, 1.6, 2.6), 0.1, rgb([0.7, 0.7, 0.74]));
+    if sailing {
+        let mk = m.mark();
+        // mainsail with a gentle belly, and the jib
+        m.tri(f.p(0.0, mast - 0.3, -0.5), f.p(0.0, 1.7, -0.5), f.p(0.25, 1.75, 1.0), rgb(WHITE));
+        m.tri(f.p(0.0, mast - 0.3, -0.5), f.p(0.25, 1.75, 1.0), f.p(0.0, 1.7, 2.55), rgb(shade(WHITE, 0.94)));
+        m.tri(f.p(0.0, mast - 1.2, -0.7), f.p(0.0, 0.9, -0.7), f.p(0.15, 0.9, -3.2), rgb(shade(WHITE, 0.97)));
+        m.sway_since(mk, |_| 0.12);
+        // a white wake behind the boat
+        m.tri(f.p(0.0, 0.1, 3.1), f.p(-1.4, 0.1, 9.0), f.p(1.4, 0.1, 9.0), rgb([0.92, 0.96, 0.98]));
+    } else {
+        m.cube(f.at(0.0, 1.78, 1.0), Vec3::new(0.14, 0.14, 1.5), rgb(trim));
+    }
+}
+
+/// Lavender in bloom: rows of round grey-green clumps under purple flower spikes
+fn lavender(m: &mut MeshBuilder, f: &Frame, _p: &Prop) {
+    let purples = [[0.62, 0.48, 0.84], [0.56, 0.42, 0.78], [0.70, 0.56, 0.88]];
+    let mk = m.mark();
+    for r in 0..3 {
+        for k in 0..4 {
+            let (rf, kf) = (r as f32, k as f32);
+            let x = -2.4 + kf * 1.6 + (f.r(rf * 4.0 + kf) - 0.5) * 0.3;
+            let z = -1.2 + rf * 1.2;
+            let s = 0.85 + 0.3 * f.r(rf * 7.0 + kf + 3.0);
+            m.blob(f.at(x, 0.22 * s, z), Vec3::new(0.55 * s, 0.32 * s, 0.5 * s), 2, 6, rgb([0.48, 0.56, 0.44]));
+            m.blob(f.at(x, 0.55 * s, z), Vec3::new(0.48 * s, 0.24 * s, 0.44 * s), 2, 6, rgb(purples[(r + k) % 3]));
+        }
+    }
+    m.sway_since(mk, |_| 0.2);
 }

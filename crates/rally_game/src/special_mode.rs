@@ -364,8 +364,17 @@ fn landmark_view(track: &Track, kind: PropKind) -> Option<(Vec3, Vec3, f32)> {
     let q = track.query(c.pos, None);
     let s = track.samples[q.index];
     let fw = Vec3::new(s.tangent.x, 0.0, s.tangent.z).normalize_or_zero();
-    let to = ((c.pos - s.pos) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero();
-    let eye = s.pos - fw * 24.0 - to * 5.0 + Vec3::Y * 3.0;
+    let flat = (c.pos - s.pos) * Vec3::new(1.0, 0.0, 1.0);
+    let to = flat.normalize_or_zero();
+    let eye = if flat.length() < 60.0 {
+        s.pos - fw * 24.0 - to * 5.0 + Vec3::Y * 3.0
+    } else {
+        // far below the road (a lighthouse on the shore): out in the air over the slope,
+        // looking down at it with the sea behind
+        let l = flat.length();
+        let drop = (s.pos.y - c.pos.y).max(0.0);
+        c.pos - to * (l * 0.55).min(60.0) - fw * 18.0 + Vec3::Y * (drop * 0.4 + 10.0)
+    };
     Some((eye, c.pos + Vec3::Y * 6.0 + fw * 3.0, q.s))
 }
 

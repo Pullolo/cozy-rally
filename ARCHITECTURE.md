@@ -23,7 +23,7 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
   layout.rs    rally layout planner (corner complexes, exact loop closure), crests/jumps
   surfacemap.rs surface sections + organic patches with smooth transitions, road_color
   pacenotes.rs rally pace notes from the centre line (UI-agnostic, serialisable)
-  biome.rs     11 biomes: palette + surfaces + terrain character; `Biome::is_snowy()` (Snow, Taiga);
+  biome.rs     12 biomes: palette + surfaces + terrain character; `Biome::is_snowy()` (Snow, Taiga);
                Poland (wheat, oaks, storks, shrines, Zalipie cottages) and Philippines (palms,
                bahay kubo, carabao, jeepneys, rice terraces stepped into hillsides in track.rs).
                RiceTerraces: whole mountainsides in ~2.6 m steps (track.rs `terrace_steps`) on a
@@ -31,9 +31,16 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                and glossy terrain (scene.rs `GroundPainter::gloss`, `DrawParams::vertex_gloss`).
                CottonSavanna: red laterite roads, a rotated grid of field parcels
                (track.rs `cotton_parcel`, shared by the prop placement and the ground painter)
-               filled with CottonField strips, baobabs, acacias, round huts, zebu, granite domes
+               filled with CottonField strips, baobabs, acacias, round huts, zebu, granite domes.
+               Croatia: the road hangs on a hillside above the sea (coast.rs), white limestone
+               cliffs, black pines, olives, cypresses, stone villages, guardrails on the drops
+               (track.rs `coast_rails`), shore lighthouses and sailboats; islands on the horizon
+               in the hills ring (scene.rs `hills_mesh`)
                shares snow caps / snowfall / bright snowy nights. Taiga: plowed snowbanks are
                terrain berms beside the verge (track.rs `snowbank`), aurora on night stages
+  coast.rs     CoastField (Croatia): per 10 m cell the side of the nearest road stretch (sea /
+               mountain, smoothed across hairpins) and its height; `shape` turns the natural
+               height into a steep cut above the road and a steep fall to the sea below it
   race.rs      countdown, checkpoints, laps, placings, respawns
   world.rs     fixed 120 Hz tick (2 physics substeps), collisions, WorldEvent stream
   ai.rs        AI driver (follows the grip there is now under time-based weather / standing water)
@@ -153,9 +160,9 @@ Online test: run `rally_server --port 27999`, then two game instances with
 `COZY_ONLINE=127.0.0.1:27999 COZY_NAME=Alice COZY_ONLINE_LEAD=2` (leader: picks a 1-lap race and
 starts once 2 are in) and `COZY_ONLINE=127.0.0.1:27999 COZY_NAME=Bob`, plus `COZY_AUTOPLAY=1`
 and separate `COZY_SETTINGS` files.
-Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for screenshots: no HUD, touch widgets or racing line), `COZY_BIOME=0..11` (0 random, 1 Meadow, 2 Autumn,
+Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for screenshots: no HUD, touch widgets or racing line), `COZY_BIOME=0..12` (0 random, 1 Meadow, 2 Autumn,
 3 Snow, 4 Desert, 5 Coast, 6 Mountain Forest, 7 Snowy Taiga, 8 Polish Countryside, 9 Philippine Province,
-10 Rice Terraces, 11 Cotton Savanna;
+10 Rice Terraces, 11 Cotton Savanna, 12 Croatian Coast;
 `SIM_BIOME` likewise for the sim example), `COZY_SCREEN=title|setup|online_setup|help|race|campaign|stage_intro|stage`, `COZY_MSAA=1`,
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
