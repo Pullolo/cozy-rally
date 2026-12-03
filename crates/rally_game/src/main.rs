@@ -365,6 +365,14 @@ fn cam_mode(i: usize) -> camera::CamMode {
     }
 }
 
+/// Pages of the title menu
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TitlePage {
+    Main,
+    Single,
+    Multi,
+}
+
 /// Test hooks driven by environment variables (used for automated playtesting)
 struct TestHooks {
     autoplay: bool,
@@ -441,6 +449,9 @@ struct App {
     camp: campaign_screens::CampState,
     /// World Championship screens state (view, new-season choices, the stage intro)
     champ: championship_screens::ChampState,
+    /// Title menu page (kept, so leaving a mode lands back on its page) and when it opened
+    title_page: TitlePage,
+    title_page_t: f32,
     /// Online races (connection, lobby, the running online race)
     online: online::Online,
     /// Map of the track the setup screen's options will build
@@ -477,6 +488,7 @@ impl App {
         self.screen = s;
         self.focus = Focus::default();
         self.screen_t = 0.0;
+        self.title_page_t = 0.0;
         if prev == Screen::Settings {
             settings::save();
         }
@@ -809,35 +821,76 @@ impl App {
         draw_logo(x, logo_y, 100.0 * s, t, self.screen_t);
         
         let bw = 330.0 * s;
-        // (id, label, colour) in menu order; ids are what `chosen` matches on
-        let all: [(usize, &str, Color); 9] = [(8, "Championship", mix(BUTTER, PEACH, 0.45)), (0, "Campaign", BUTTER), (7, "Event races", mix(PEACH, BERRY, 0.35)), (1, "Quick race", PEACH), (2, "Split-screen", SKY), (3, "Online", BERRY), (4, "Settings", LAVENDER), (5, "How to play", MINT), (6, "Quit", CREAM)];
-        // phones: no split-screen (one screen, one touch layout) and no Quit (Android apps
-        // are left with Home / Back)
-        let items: Vec<(usize, &str, Color)> = all.iter().filter(|(i, _, _)| !(platform::MOBILE && (*i == 2 || *i == 6))).copied().collect();
+        // (id, label, colour) in menu order; ids are what `chosen` matches on. The main page
+        // splits into Singleplayer / Multiplayer pages. Phones: no split-screen (one screen,
+        // one touch layout), so Multiplayer goes straight to Online, and no Quit (Android apps
+        // are left with Home / Back).
+        const SINGLE: usize = 10;
+        const MULTI: usize = 11;
+        const BACK: usize = 12;
+        let page = self.title_page;
+        let items: Vec<(usize, &str, Color)> = match page {
+            TitlePage::Main => {
+                let mut v = vec![(SINGLE, "Singleplayer", mix(BUTTER, PEACH, 0.45)), (MULTI, "Multiplayer", SKY), (4, "Settings", LAVENDER), (5, "How to play", MINT)];
+                if !platform::MOBILE {
+                    v.push((6, "Quit", CREAM));
+                }
+                v
+            }
+            TitlePage::Single => vec![(8, "Championship", mix(BUTTER, PEACH, 0.45)), (0, "Campaign", BUTTER), (7, "Event races", mix(PEACH, BERRY, 0.35)), (1, "Quick race", PEACH), (BACK, "Back", CREAM)],
+            TitlePage::Multi => vec![(3, "Online", BERRY), (2, "Split-screen", SKY), (BACK, "Back", CREAM)],
+        };
         let items_n = items.len() as f32;
         let mut y = (sh * 0.38).max(logo_y + 84.0 * s);
         // fit the column between the tagline and the footer hint (short / tall windows):
         // shrink buttons and gaps together, and start higher when even that isn't enough
         let bottom = sh - 54.0 * s;
-        let (mut bh, mut gap) = (50.0 * s, 11.0 * s);
-        let need = items_n * bh + (items_n - 1.0) * gap;
+        let (mut bh, mut gap) = (56.0 * s, 13.0 * s);
+        let header = if page == TitlePage::Main { 0.0 } else { 34.0 * s };
+        let need = header + items_n * bh + (items_n - 1.0) * gap;
         if y + need > bottom {
             let k = ((bottom - y) / need).max(0.72);
             bh *= k;
             gap *= k;
-            let need = items_n * bh + (items_n - 1.0) * gap;
+            let need = header + items_n * bh + (items_n - 1.0) * gap;
             y = (bottom - need).max(logo_y + 70.0 * s);
+        }
+        // the page's buttons slide in each time it opens
+        let since = (self.screen_t - self.title_page_t).max(0.0);
+        if page != TitlePage::Main {
+            let a = (since / 0.25).clamp(0.0, 1.0);
+            let label = if page == TitlePage::Single { "Singleplayer" } else { "Multiplayer" };
+            text(label, x + 6.0 * s, y + 22.0 * s, 24.0 * s, with_alpha(INK, a));
+            y += header;
         }
         self.focus.begin(items.len());
         let mut chosen = None;
         for (i, (id, label, col)) in items.iter().enumerate() {
             // staggered slide-in
-            let k = ease_back(((self.screen_t - 0.15 - i as f32 * 0.06) / 0.4).clamp(0.0, 1.0));
+            let k = ease_back(((since - if page == TitlePage::Main { 0.15 } else { 0.0 } - i as f32 * 0.06) / 0.4).clamp(0.0, 1.0));
             let bx = x - (1.0 - k) * 60.0 * s;
             if button(&mut self.focus, label, bx, y, bw, bh, *col) {
                 chosen = Some(*id);
             }
             y += bh + gap;
+        }
+        if chosen.is_none() && self.focus.back && page != TitlePage::Main {
+            chosen = Some(BACK);
+        }
+        let open = |app: &mut App, p: TitlePage| {
+            app.title_page = p;
+            app.title_page_t = app.screen_t;
+            app.focus = Focus::default();
+        };
+        match chosen {
+            Some(SINGLE) => open(self, TitlePage::Single),
+            Some(MULTI) if platform::MOBILE => {
+                self.setup.split = false;
+                self.goto(Screen::Online);
+            }
+            Some(MULTI) => open(self, TitlePage::Multi),
+            Some(BACK) => open(self, TitlePage::Main),
+            _ => {}
         }
         match chosen {
             Some(8) => {
@@ -2291,6 +2344,8 @@ async fn main() {
         pointer_seen: 0.0,
         camp: campaign_screens::CampState::new(),
         champ: championship_screens::ChampState::new(),
+        title_page: TitlePage::Main,
+        title_page_t: 0.0,
         online: online::Online::new(),
         preview: Default::default(),
         rerun: None,
@@ -2361,6 +2416,12 @@ async fn main() {
     // COZY_CAMPAIGN=circuit opens the circuit season on the campaign screen
     if std::env::var("COZY_CAMPAIGN").is_ok_and(|v| v.eq_ignore_ascii_case("circuit")) {
         app.camp.set_kind(rally_core::campaign::CampaignKind::Circuit);
+    }
+    // COZY_TITLE_PAGE=single|multi: open the title menu on that page
+    match std::env::var("COZY_TITLE_PAGE").as_deref() {
+        Ok("single") => app.title_page = TitlePage::Single,
+        Ok("multi") => app.title_page = TitlePage::Multi,
+        _ => {}
     }
     if let Ok(scr) = std::env::var("COZY_SCREEN") {
         app.screen = match scr.as_str() {

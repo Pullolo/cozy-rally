@@ -188,7 +188,7 @@ Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for s
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
 `COZY_SPECTATE=1` (online results start watching the friends still racing),
-`COZY_SCREEN=championship` (+ `COZY_CHAMP_SIM=<n>` settles the next n stages with made-up times,
+`COZY_TITLE_PAGE=single|multi` (title menu page), `COZY_SCREEN=championship` (+ `COZY_CHAMP_SIM=<n>` settles the next n stages with made-up times,
 `COZY_CHAMP_TIER=0..2` for a new season, `COZY_CHAMP_VIEW=new|confirm|intro|rally|season|stage|stage_result|pause|retire`),
 `COZY_SCREEN=specials` (Event races), `COZY_CAMPAIGN_STAGE=sp-church-run` (+ `COZY_SCREEN=stage`) runs
 an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|fire|gate<k>|high<m>` (frame a set piece; `high<m>` looks down from m metres up),
