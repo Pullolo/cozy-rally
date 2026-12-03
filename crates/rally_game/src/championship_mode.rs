@@ -148,16 +148,16 @@ pub fn new_championship(tier: Tier, car: u8, paint: u8, assists: u8) {
     });
 }
 
-/// Test hook (COZY_CHAMP_SIM=<n>): start a season if there is none (COZY_CHAMP_TIER=0..2) and
+/// Test hook (COZY_CHAMP_SIM=<n>, or r<k>: until k rallies are done): start a season if there is none (COZY_CHAMP_TIER=0..2) and
 /// settle the next `n` stages with made-up times, so every screen can be shown without driving.
-pub fn test_simulate(n: usize) {
+pub fn test_simulate(n: usize, rallies: Option<usize>) {
     if season().is_none() {
         let tier = Tier::ALL[std::env::var("COZY_CHAMP_TIER").ok().and_then(|v| v.parse().ok()).unwrap_or(0usize).min(2)];
         new_championship(tier, 2, 0, 1);
     }
     update(|c| {
         for i in 0..n {
-            if c.season_over() {
+            if c.season_over() || rallies.is_some_and(|k| c.results.iter().filter(|r| r.done).count() >= k) {
                 break;
             }
             if c.rally_done() {
@@ -169,7 +169,9 @@ pub fn test_simulate(n: usize) {
             let h = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
             let x = (h % 1000) as f32 / 1000.0;
             let pen = if i % 5 == 3 { RESET_PENALTY } else { 0.0 };
-            c.finish_stage(Some(reference * (1.0 + x * 0.09) + pen), pen, 0.05 + x * 0.14);
+            // COZY_CHAMP_SIM_FAST=1: you fly (wins, to see the winner's screens)
+            let pace = if std::env::var("COZY_CHAMP_SIM_FAST").is_ok() { 0.8 } else { 1.0 + x * 0.09 };
+            c.finish_stage(Some(reference * pace + pen), pen, 0.05 + x * 0.14);
         }
     });
     STATE.with(|s| save(&s.borrow()));
