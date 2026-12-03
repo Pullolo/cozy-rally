@@ -11,7 +11,8 @@
 //! * no restarts: a stage counts the moment it starts (`begin_stage` is saved first), and
 //!   leaving it is retiring from the rally;
 //! * going off the road costs `RESET_PENALTY` seconds and damage;
-//! * damage carries from stage to stage. A mid-rally service fixes `SERVICE_REPAIR` of it, the
+//! * damage carries from stage to stage, but the crew patches the car up after every stage
+//!   (`STAGE_REPAIR` of it), the mid-rally service fixes more (`SERVICE_REPAIR`), and the
 //!   next rally starts with a repaired car. Finish a stage at `DAMAGE_LIMIT` and the car can't
 //!   start the next one: you're out of the rally (no points);
 //! * points by WRC rules (`POINTS` for the rally's top ten, `POWER_POINTS` for the fastest five
@@ -43,6 +44,8 @@ pub const RESET_DAMAGE: f32 = 0.08;
 pub const DAMAGE_LIMIT: f32 = 1.0;
 /// Share of the damage the mid-rally service repairs
 pub const SERVICE_REPAIR: f32 = 0.6;
+/// Share of the damage the crew patches up after every other stage
+pub const STAGE_REPAIR: f32 = 0.3;
 /// Index of the player in `Championship::drivers`
 pub const PLAYER: usize = 0;
 
@@ -539,6 +542,16 @@ impl Championship {
         self.rallies.get(rally).and_then(|r| r.service_after) == Some(stage_done)
     }
 
+    /// Share of the damage repaired after stage `stage_done` of `rally`: the service, or the
+    /// crew's quick fixes after any other stage
+    pub fn repair_after(&self, rally: usize, stage_done: usize) -> f32 {
+        if self.service_due(rally, stage_done) {
+            SERVICE_REPAIR
+        } else {
+            STAGE_REPAIR
+        }
+    }
+
     pub fn player_retired(&self) -> bool {
         self.results.get(self.rally).is_some_and(|r| r.retired[PLAYER].is_some())
     }
@@ -646,8 +659,8 @@ impl Championship {
         } else if self.damage >= DAMAGE_LIMIT && !last {
             self.results[r].retired[PLAYER] = Some("the car was too badly damaged to start the next stage".into());
         }
-        if self.service_due(r, k) {
-            self.damage *= 1.0 - SERVICE_REPAIR;
+        if self.results[r].retired[PLAYER].is_none() && !last {
+            self.damage *= 1.0 - self.repair_after(r, k);
         }
         if self.results[r].retired[PLAYER].is_some() || last {
             // out (or done): the rest of the rally runs without you
@@ -944,11 +957,12 @@ mod tests {
             c.next_rally();
         }
         let sa = c.rallies[c.rally].service_after.unwrap();
-        for _ in 0..=sa {
+        let mut expect = 0.0;
+        for k in 0..=sa {
             c.begin_stage(200.0);
             c.finish_stage(Some(200.0), 0.0, 0.25);
+            expect = (expect + 0.25) * (1.0 - if k == sa { SERVICE_REPAIR } else { STAGE_REPAIR });
         }
-        let expect = (0.25 * (sa + 1) as f32) * (1.0 - SERVICE_REPAIR);
         assert!((c.damage - expect).abs() < 1e-4, "{} vs {}", c.damage, expect);
     }
 

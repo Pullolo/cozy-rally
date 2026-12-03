@@ -54,7 +54,8 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                9 invented rivals (skill, consistency, risk, a favourite surface). Rival times are
                drawn deterministically per stage from the reference run of your car, so they
                don't depend on how you drive. Rules: no restarts, +RESET_PENALTY s per reset,
-               damage (impact_damage / landing_damage / resets) carries between stages and costs
+               damage (impact_damage / landing_damage / resets) carries between stages (the crew
+               repairs STAGE_REPAIR of it after each stage, the service more) and costs
                engine power (power_left); at DAMAGE_LIMIT you retire from the rally (0 points),
                service after the mid-rally stage repairs part, the car is fixed between rallies.
                Points 25-18-15-...-1 + Power Stage 5-4-3-2-1; tiers Junior / Pro / Legend

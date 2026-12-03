@@ -9,7 +9,7 @@ use crate::ui::*;
 use crate::{settings, App, Screen, ASSISTS};
 use macroquad::prelude::*;
 use rally_core::biome::Biome;
-use rally_core::championship::{ground_of, ordinal, Championship, Tier, PLAYER, RALLIES, SERVICE_REPAIR};
+use rally_core::championship::{ground_of, ordinal, Championship, Tier, PLAYER, RALLIES, SERVICE_REPAIR, STAGE_REPAIR};
 use rally_core::race::format_time;
 use rally_core::track::Track;
 use rally_core::vehicle::{car_specs, CarClass};
@@ -593,7 +593,7 @@ impl App {
             "8 rallies, 3 to 5 stages each: new roads and weather every season",
             "One car for the whole season",
             "No restarts: a stage counts the moment it starts",
-            "Going off costs 10 s; damage carries from stage to stage",
+            "Going off costs 10 s; the crew fixes only part of the damage",
             "Wreck the car and it can't start the next stage: out of the rally",
             "Points for the top ten, bonus points on the Power Stage",
         ];
@@ -768,6 +768,8 @@ impl App {
             text(&format!("Service after this stage: the mechanics fix {:.0}% of the damage.", SERVICE_REPAIR * 100.0), px, y + 74.0 * s, 15.0 * s, INK_SOFT);
         } else if c.damage > 0.6 && c.stage < rally.power_stage() {
             text("Finish a stage at 100% and you can't start the next one.", px, y + 74.0 * s, 15.0 * s, BERRY);
+        } else if c.stage < rally.power_stage() {
+            text(&format!("After this stage the crew patches up {:.0}% of the damage.", STAGE_REPAIR * 100.0), px, y + 74.0 * s, 15.0 * s, INK_SOFT);
         }
         // buttons
         let bh = 52.0 * s;
@@ -926,6 +928,9 @@ impl App {
                 }
             } else if c.service_due(r, k) {
                 text(&format!("Service! The mechanics fixed {:.0}% of the damage.", SERVICE_REPAIR * 100.0), px, y, 16.0 * s, shade(MINT, 0.7));
+                y += 22.0 * s;
+            } else if !c.results[r].done && res.damage + c.damage > 0.005 {
+                text(&format!("The crew patched up {:.0}% of the damage.", STAGE_REPAIR * 100.0), px, y, 16.0 * s, shade(MINT, 0.7));
                 y += 22.0 * s;
             } else {
                 text(cm::damage_note(dmg_now), px, y, 16.0 * s, INK);
