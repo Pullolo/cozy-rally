@@ -844,23 +844,53 @@ impl App {
         let mut y = (sh * 0.38).max(logo_y + 84.0 * s);
         // fit the column between the tagline and the footer hint (short / tall windows):
         // shrink buttons and gaps together, and start higher when even that isn't enough
-        let bottom = sh - 54.0 * s;
+        // sub pages sit on a card with a header (badge, title, one line about the page)
+        let header = if page == TitlePage::Main { 0.0 } else { 74.0 * s };
+        let pad = if page == TitlePage::Main { 0.0 } else { 16.0 * s };
+        let bottom = sh - 54.0 * s - pad * 1.5;
         let (mut bh, mut gap) = (56.0 * s, 13.0 * s);
-        let header = if page == TitlePage::Main { 0.0 } else { 34.0 * s };
         let need = header + items_n * bh + (items_n - 1.0) * gap;
         if y + need > bottom {
             let k = ((bottom - y) / need).max(0.72);
             bh *= k;
             gap *= k;
             let need = header + items_n * bh + (items_n - 1.0) * gap;
-            y = (bottom - need).max(logo_y + 70.0 * s);
+            y = (bottom - need).max(logo_y + 70.0 * s + pad);
         }
         // the page's buttons slide in each time it opens
         let since = (self.screen_t - self.title_page_t).max(0.0);
         if page != TitlePage::Main {
-            let a = (since / 0.25).clamp(0.0, 1.0);
-            let label = if page == TitlePage::Single { "Singleplayer" } else { "Multiplayer" };
-            text(label, x + 6.0 * s, y + 22.0 * s, 24.0 * s, with_alpha(INK, a));
+            let a = ease_out((since / 0.3).clamp(0.0, 1.0));
+            let (title, about, col) = match page {
+                TitlePage::Single => ("Singleplayer", "Race on your own", mix(BUTTER, PEACH, 0.45)),
+                _ => ("Multiplayer", "Race with friends", SKY),
+            };
+            let need = header + items_n * bh + (items_n - 1.0) * gap;
+            let cx = x - pad - (1.0 - a) * 30.0 * s;
+            panel_tinted(cx, y - pad, bw + 2.0 * pad, need + 2.0 * pad, CREAM, 0.94 * a);
+            // badge: one helmet, or two side by side
+            let br = 27.0 * s;
+            let (bx, by) = (cx + pad + br, y + br + 2.0 * s);
+            circle(bx, by + 2.5 * s, br, with_alpha(shade(col, 0.75), a));
+            circle(bx, by, br, with_alpha(col, a));
+            circle(bx, by, br - 3.0 * s, with_alpha(lighten(col, 0.25), a));
+            let helmet = |hx: f32, hy: f32, r: f32, fill: Color| {
+                circle(hx, hy, r, with_alpha(INK, 0.85 * a));
+                circle(hx, hy, r - 2.0 * s, with_alpha(fill, a));
+                rounded_rect(hx - r * 0.15, hy - r * 0.45, r * 1.0, r * 0.5, r * 0.25, with_alpha(INK, 0.85 * a));
+                rounded_rect(hx - r * 0.05, hy - r * 0.35, r * 0.75, r * 0.28, r * 0.14, with_alpha(SKY, a));
+                rounded_rect(hx - r * 1.05, hy - r * 0.08, r * 1.0, r * 0.22, r * 0.11, with_alpha(BERRY, a));
+            };
+            if page == TitlePage::Single {
+                helmet(bx + 1.0 * s, by + 1.0 * s, 17.0 * s, CREAM);
+            } else {
+                helmet(bx - 6.0 * s, by + 5.0 * s, 13.0 * s, mix(CREAM, PEACH, 0.45));
+                helmet(bx + 9.0 * s, by - 3.0 * s, 13.0 * s, CREAM);
+            }
+            let tx = bx + br + 14.0 * s;
+            text_outlined(title, tx, by + 3.0 * s, 34.0 * s, with_alpha(CREAM, a));
+            text(about, tx + 2.0 * s, by + 25.0 * s, 16.0 * s, with_alpha(INK_SOFT, a));
+            rounded_rect(cx + pad, y + header - 12.0 * s, bw, 2.0 * s, 1.0 * s, with_alpha(INK, 0.1 * a));
             y += header;
         }
         self.focus.begin(items.len());
