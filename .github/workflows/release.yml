@@ -4,6 +4,8 @@
 #   CozyRally-android-arm64.apk                                (NDK r25c, SDK 31, android/build-inner.sh)
 #   README.txt (tools/release-README.txt), SHA256SUMS.txt
 # Release notes: tools/release-notes/<tag>.md if it exists.
+# Test builds: a tag with a suffix (v1.0.0-test.1) becomes a pre-release (never "latest", so the
+# releases/latest/download links keep the last real version), with that version's notes.
 #
 # The APK must be signed with the same key as earlier releases or it won't install over them.
 # Store that keystore once as the repository secret ANDROID_DEBUG_KEYSTORE_B64:
@@ -139,5 +141,12 @@ jobs:
               tools/release-README.txt | sed 's/$/\r/' > art/README.txt
           (cd art && sha256sum CozyRally-* rally_server-* README.txt > SHA256SUMS.txt && cat SHA256SUMS.txt)
           NOTES="tools/release-notes/$TAG.md"
+          [ -f "$NOTES" ] || NOTES="tools/release-notes/v$VER.md"
           [ -f "$NOTES" ] || { echo "Cozy Rally $VER" > /tmp/notes.md; NOTES=/tmp/notes.md; }
-          gh release create "$TAG" art/* --target "$GITHUB_SHA" --title "Cozy Rally $VER" --notes-file "$NOTES"
+          case "$TAG" in
+            *-*)
+              { echo "**Test build** of $VER (commit $HASH), not the final release."; echo; cat "$NOTES"; } > /tmp/test-notes.md
+              gh release create "$TAG" art/* --target "$GITHUB_SHA" --title "Cozy Rally $VER test build ($HASH)" --notes-file /tmp/test-notes.md --prerelease --latest=false ;;
+            *)
+              gh release create "$TAG" art/* --target "$GITHUB_SHA" --title "Cozy Rally $VER" --notes-file "$NOTES" ;;
+          esac
