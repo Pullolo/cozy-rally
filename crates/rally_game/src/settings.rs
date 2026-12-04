@@ -38,7 +38,8 @@ pub struct Settings {
     pub assists: usize,
     /// Default camera mode (index into CAMERA_NAMES)
     pub camera: usize,
-    pub fullscreen: bool,
+    /// PC window mode (index into display::NAMES: window, windowed fullscreen, fullscreen)
+    pub display: usize,
     pub show_fps: bool,
     /// Rendering quality; the renderer reads it via `settings::quality()`
     pub quality: Quality,
@@ -72,7 +73,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub const DEFAULT: Settings = Settings { master: 0.8, music: 0.7, sfx: 0.9, assists: 1, camera: 0, fullscreen: false, show_fps: false, quality: if crate::platform::MOBILE { Quality::Low } else { Quality::High }, show_traction: !crate::platform::MOBILE, pace_notes: true, racing_line: 0, pace_notes_circuit: false, discipline: 0, circuit: 1, circuit_size: 1, car_rally: 2, car_circuit: 5, touch_steer: 0, rally_route: 0, stage_len: 1, weather: 0, moments: 0 };
+    pub const DEFAULT: Settings = Settings { master: 0.8, music: 0.7, sfx: 0.9, assists: 1, camera: 0, display: 0, show_fps: false, quality: if crate::platform::MOBILE { Quality::Low } else { Quality::High }, show_traction: !crate::platform::MOBILE, pace_notes: true, racing_line: 0, pace_notes_circuit: false, discipline: 0, circuit: 1, circuit_size: 1, car_rally: 2, car_circuit: 5, touch_steer: 0, rally_route: 0, stage_len: 1, weather: 0, moments: 0 };
 }
 
 impl Default for Settings {
@@ -152,7 +153,9 @@ fn parse(text: &str) -> Settings {
             "sfx" => s.sfx = f().unwrap_or(s.sfx),
             "assists" => s.assists = v.parse::<usize>().unwrap_or(s.assists).min(ASSIST_NAMES.len() - 1),
             "camera" => s.camera = v.parse::<usize>().unwrap_or(s.camera).min(CAMERA_NAMES.len() - 1),
-            "fullscreen" => s.fullscreen = b(),
+            // older builds had only fullscreen on/off ("display" comes later in the file and wins)
+            "fullscreen" => s.display = if b() { crate::display::FULLSCREEN } else { crate::display::WINDOW },
+            "display" => s.display = v.parse::<usize>().unwrap_or(s.display).min(crate::display::NAMES.len() - 1),
             "show_fps" => s.show_fps = b(),
             "show_traction" => s.show_traction = b(),
             "pace_notes" => s.pace_notes = b(),
@@ -177,13 +180,14 @@ fn parse(text: &str) -> Settings {
 
 fn serialize(s: &Settings) -> String {
     format!(
-        "# Cozy Rally settings\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\nassists={}\ncamera={}\nfullscreen={}\nshow_fps={}\nshow_traction={}\npace_notes={}\nracing_line={}\npace_notes_circuit={}\ndiscipline={}\ncircuit={}\ncircuit_size={}\ncar_rally={}\ncar_circuit={}\ntouch_steer={}\nquality={}\nrally_route={}\nstage_len={}\nweather={}\nmoments={}\n",
+        "# Cozy Rally settings\nmaster={:.2}\nmusic={:.2}\nsfx={:.2}\nassists={}\ncamera={}\nfullscreen={}\ndisplay={}\nshow_fps={}\nshow_traction={}\npace_notes={}\nracing_line={}\npace_notes_circuit={}\ndiscipline={}\ncircuit={}\ncircuit_size={}\ncar_rally={}\ncar_circuit={}\ntouch_steer={}\nquality={}\nrally_route={}\nstage_len={}\nweather={}\nmoments={}\n",
         s.master,
         s.music,
         s.sfx,
         s.assists,
         s.camera,
-        s.fullscreen,
+        s.display != crate::display::WINDOW,
+        s.display,
         s.show_fps,
         s.show_traction,
         s.pace_notes,
@@ -230,9 +234,11 @@ mod tests {
     use super::*;
     #[test]
     fn roundtrip() {
-        let s = Settings { master: 0.3, music: 0.0, sfx: 1.0, assists: 3, camera: 2, fullscreen: true, show_fps: true, quality: Quality::Low, show_traction: false, pace_notes: false, racing_line: 2, pace_notes_circuit: true, discipline: 1, circuit: 3, circuit_size: 2, car_rally: 1, car_circuit: 7, touch_steer: 1, rally_route: 1, stage_len: 2, weather: 5, moments: 2 };
+        let s = Settings { master: 0.3, music: 0.0, sfx: 1.0, assists: 3, camera: 2, display: 1, show_fps: true, quality: Quality::Low, show_traction: false, pace_notes: false, racing_line: 2, pace_notes_circuit: true, discipline: 1, circuit: 3, circuit_size: 2, car_rally: 1, car_circuit: 7, touch_steer: 1, rally_route: 1, stage_len: 2, weather: 5, moments: 2 };
         assert_eq!(parse(&serialize(&s)), s);
         assert_eq!(parse("garbage\nmaster=nan\nassists=99"), Settings { assists: 3, ..Settings::DEFAULT });
+        // a settings file from before window modes: fullscreen=true is Fullscreen
+        assert_eq!(parse("fullscreen=true").display, crate::display::FULLSCREEN);
     }
 }
 

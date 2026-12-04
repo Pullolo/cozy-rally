@@ -105,6 +105,9 @@ crates/rally_game/   macroquad app
   game.rs          RaceSession: World + players + AI + cameras + viewports + 3D drawing
   camera.rs        chase camera
   input.rs         keyboard + gamepads (gilrs on PC, platform::android on phones) -> CarInput
+  display.rs       PC window modes: Window / Windowed fullscreen (borderless over the window's
+                   monitor via winapi on Windows; macroquad fullscreen elsewhere) / Fullscreen,
+                   applied over a few frames; F11 / Alt+Enter
   touch.rs         on-screen touch controls (phones; COZY_TOUCH=1 on PC)
   platform/        platform layer: Android JNI glue (lifecycle, Back, pads, saves, logcat)
   hud.rs           in-race HUD

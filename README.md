@@ -16,6 +16,8 @@ physics. Everything (models, sounds, music) is generated in code.
   fixes only part of it after each stage),
   points and a Power Stage, Junior / Pro / Legend tiers; saved between sessions
 - Event races: an event of the day for everyone, wedding gates, fireworks that write your words
+- PC: Settings -> Window: Window / Windowed fullscreen / Fullscreen; F11 or Alt+Enter toggles
+  windowed fullscreen
 - Night races (Setup -> Time: Night): you see what your headlights reach. H toggles high /
   low beam (pad: D-pad up); big hits can smash a lamp; stars, moon, fireflies, glowing tail lights.
   Circuits have floodlit zones (pit straight + a few slow corners); the rest of the lap is dark

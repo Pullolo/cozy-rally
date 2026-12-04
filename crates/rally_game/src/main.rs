@@ -27,6 +27,7 @@ mod render;
 mod settings;
 mod special_mode;
 mod special_screens;
+mod display;
 mod dotfont;
 mod fireworks;
 mod spectate;
@@ -63,7 +64,8 @@ fn window_conf() -> Conf {
         window_height: wh,
         high_dpi: true,
         // phones: always immersive (no system bars, drawn under the camera cutout)
-        fullscreen: s.fullscreen || platform::MOBILE,
+        // (windowed fullscreen starts as a window and goes borderless on the first frames)
+        fullscreen: s.display == display::FULLSCREEN || platform::MOBILE,
         sample_count: std::env::var("COZY_MSAA").ok().and_then(|v| v.parse().ok()).unwrap_or(4),
         window_resizable: true,
         ..Default::default()
@@ -1568,8 +1570,12 @@ impl App {
             // phones are always fullscreen: this row picks the touch steering style instead
             let d = selector(&mut self.focus, "Touch steering", touch::STEER_NAMES[st.touch_steer], lx, ly, cw, rh, SKY);
             st.touch_steer = ((st.touch_steer as i32 + d).rem_euclid(touch::STEER_NAMES.len() as i32)) as usize;
-        } else if toggle(&mut self.focus, "Fullscreen", &mut st.fullscreen, lx, ly, cw, rh, SKY) {
-            set_fullscreen(st.fullscreen);
+        } else {
+            let d = selector(&mut self.focus, "Window", display::NAMES[st.display], lx, ly, cw, rh, SKY);
+            if d != 0 {
+                st.display = (st.display as i32 + d).rem_euclid(display::NAMES.len() as i32) as usize;
+                display::request(st.display);
+            }
         }
         ly += step;
         let d = selector(&mut self.focus, "Graphics", st.quality.name(), lx, ly, cw, rh, SKY);
@@ -2500,7 +2506,10 @@ async fn main() {
         app.screen = Screen::Online;
     }
     let mut shot_idx = 0;
+    display::start(settings::get().display);
     loop {
+        // window mode changes (they take a few frames) and F11 / Alt+Enter
+        display::frame();
         if let (Some(n), false) = (online_lead, online_lead_done) {
             if app.online.client.as_ref().is_some_and(|c| c.is_leader() && c.players.len() >= n) {
                 online_lead_done = true;
