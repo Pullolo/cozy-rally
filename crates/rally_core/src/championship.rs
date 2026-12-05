@@ -19,6 +19,12 @@
 //!   on its last stage, the Power Stage), the title on the last rally, and your result moves
 //!   you between tiers (Junior, Pro, Legend) for the next season.
 //!
+//! Online championships (`Championship::new_online`, run by rally_net's server): up to
+//! `MAX_HUMANS` friends drive every stage together, the rest of the ten-car field are the same
+//! invented rivals. The season is shorter (`Shape::Online`: 2-4 rallies of 2-3 stages), each
+//! person carries their own damage (`damages`), and `finish_stage_online` scores a stage for
+//! everyone at once. The first `humans` drivers are people.
+//!
 //! The whole season is plain data (serde, saved as JSON by the game after every change).
 use crate::biome::Biome;
 use crate::campaign::{EventKind, StageDef};
@@ -48,6 +54,19 @@ pub const SERVICE_REPAIR: f32 = 0.6;
 pub const STAGE_REPAIR: f32 = 0.1;
 /// Index of the player in `Championship::drivers`
 pub const PLAYER: usize = 0;
+/// People in an online championship at most (rally_net's MAX_PLAYERS)
+pub const MAX_HUMANS: usize = 4;
+/// Season lengths offered online (rallies)
+pub const ONLINE_RALLIES: [usize; 3] = [2, 3, 4];
+
+/// How a season is laid out
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// The local World Championship: `RALLIES` rallies of 3-5 stages
+    World,
+    /// With friends online: fewer, shorter rallies (two stages in the first, three after)
+    Online { rallies: usize },
+}
 
 /// Damage from hitting scenery at `strength` m/s (normal speed into the obstacle)
 pub fn impact_damage(strength: f32) -> f32 {
@@ -192,7 +211,7 @@ const RIVALS: [(&str, &str); 22] = [
 /// Rivals in a season
 pub const FIELD: usize = 9;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rally {
     pub name: String,
     pub biome: Biome,
@@ -212,7 +231,7 @@ impl Rally {
 }
 
 /// One stage's result for the whole field
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StageResult {
     /// Time per driver (penalties included); None = didn't set one (retired)
     pub times: Vec<Option<f32>>,
@@ -224,9 +243,15 @@ pub struct StageResult {
     pub incidents: Vec<(usize, String)>,
     /// The reference time the field was measured against
     pub reference: f32,
+    /// Online: penalty seconds per person (index = driver; the local season uses `penalty`)
+    #[serde(default)]
+    pub penalties: Vec<f32>,
+    /// Online: damage each person took on this stage
+    #[serde(default)]
+    pub damages: Vec<f32>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RallyResult {
     pub stages: Vec<StageResult>,
     /// Out of the rally per driver (cause)
@@ -249,7 +274,7 @@ pub enum Phase {
     SeasonOver,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Championship {
     pub version: u32,
     pub seed: u64,
@@ -272,6 +297,30 @@ pub struct Championship {
     pub reference: Option<f32>,
     /// Your car's damage 0..DAMAGE_LIMIT
     pub damage: f32,
+    /// The first `humans` drivers are people: 1 in a local season, one per seat online
+    #[serde(default = "one_human")]
+    pub humans: usize,
+    /// Online: each person's damage (index = driver); the local season uses `damage`
+    #[serde(default)]
+    pub damages: Vec<f32>,
+}
+
+fn one_human() -> usize {
+    1
+}
+
+/// One person's run on an online stage
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HumanRun {
+    /// Time with penalties; None = didn't finish (left, disconnected, gave up)
+    pub time: Option<f32>,
+    pub penalty: f32,
+    /// Damage taken on the stage
+    pub damage: f32,
+}
+
+impl HumanRun {
+    pub const DNF: HumanRun = HumanRun { time: None, penalty: 0.0, damage: 0.0 };
 }
 
 /// One finished season, for the trophy cabinet
@@ -386,8 +435,13 @@ fn rough_conditions(p: &TrackParams) -> f32 {
     wx + if p.night { 0.5 } else { 0.0 }
 }
 
-/// Generate a season's rallies
+/// Generate a season's rallies (the local World Championship)
 pub fn generate_season(seed: u64, tier: Tier, car: u8) -> Vec<Rally> {
+    generate_season_shaped(seed, tier, car, Shape::World)
+}
+
+/// Generate a season's rallies laid out as `shape`
+pub fn generate_season_shaped(seed: u64, tier: Tier, car: u8, shape: Shape) -> Vec<Rally> {
     let mut rng = Rng::new(mix_seed(seed, 1));
     // eight different biomes, in a shuffled order
     let mut biomes = crate::biome::ALL_BIOMES.to_vec();
@@ -395,21 +449,40 @@ pub fn generate_season(seed: u64, tier: Tier, car: u8) -> Vec<Rally> {
         let j = rng.range_i(0, i as i32 + 1) as usize;
         biomes.swap(i, j);
     }
-    let (km_lo, km_hi) = match tier {
-        Tier::Junior => (3.0, 5.0),
-        Tier::Pro => (4.0, 6.5),
-        Tier::Legend => (5.0, 8.0),
+    let (count, (km_lo, km_hi)) = match shape {
+        Shape::World => (
+            RALLIES,
+            match tier {
+                Tier::Junior => (3.0, 5.0),
+                Tier::Pro => (4.0, 6.5),
+                Tier::Legend => (5.0, 8.0),
+            },
+        ),
+        // online: everyone waits for the slowest friend, so the stages are a bit shorter
+        Shape::Online { rallies } => (
+            rallies.clamp(1, RALLIES),
+            match tier {
+                Tier::Junior => (3.0, 4.5),
+                Tier::Pro => (3.5, 5.5),
+                Tier::Legend => (4.5, 6.5),
+            },
+        ),
     };
     biomes
         .into_iter()
-        .take(RALLIES)
+        .take(count)
         .enumerate()
-        .map(|(r, biome)| {
+        .map(|(r0, biome)| {
+            // where this rally sits on the eight-rally season's curve (difficulty, length)
+            let r = if count == RALLIES { r0 } else { r0 * RALLIES / count };
             // the season builds: short rallies first, the longest ones at the end
-            let n = match (tier, r) {
-                (_, 0..=1) => 3,
-                (Tier::Junior, _) => 4,
-                (_, 2..=5) => 4,
+            let n = match (shape, tier, r) {
+                (Shape::Online { .. }, _, _) => {
+                    if r0 == 0 { 2 } else { 3 }
+                }
+                (_, _, 0..=1) => 3,
+                (_, Tier::Junior, _) => 4,
+                (_, _, 2..=5) => 4,
                 _ => 5,
             };
             let mut names: Vec<&str> = stage_names(biome).to_vec();
@@ -442,9 +515,9 @@ pub fn generate_season(seed: u64, tier: Tier, car: u8) -> Vec<Rally> {
                         Tier::Pro => 0.14,
                         Tier::Legend => 0.2,
                     });
-                    let seed = mix_seed(seed, (r * 16 + k) as u64 + 100) % 1_000_000;
+                    let seed = mix_seed(seed, (r0 * 16 + k) as u64 + 100) % 1_000_000;
                     StageDef {
-                        id: format!("wc-{:x}-r{}-s{}", seed, r + 1, k + 1),
+                        id: format!("wc-{:x}-r{}-s{}", seed, r0 + 1, k + 1),
                         name: if power { format!("{name} (Power Stage)") } else { name.to_string() },
                         blurb: String::new(),
                         params: TrackParams {
@@ -471,16 +544,16 @@ pub fn generate_season(seed: u64, tier: Tier, car: u8) -> Vec<Rally> {
         .collect()
 }
 
-/// Pick the season's rivals
-fn pick_rivals(seed: u64) -> Vec<Driver> {
+/// Pick the season's `n` rivals
+fn pick_rivals(seed: u64, n: usize) -> Vec<Driver> {
     let mut rng = Rng::new(mix_seed(seed, 2));
     let mut pool: Vec<usize> = (0..RIVALS.len()).collect();
     let grounds = [Ground::Gravel, Ground::Tarmac, Ground::Snow];
-    (0..FIELD)
+    (0..n)
         .map(|k| {
             let (name, nation) = RIVALS[pool.remove(rng.range_i(0, pool.len() as i32) as usize)];
             // a clear favourite, then a close pack, then the tail
-            let skill = (k as f32 / (FIELD - 1) as f32 + rng.range(-0.05, 0.05)).clamp(0.0, 1.0);
+            let skill = (k as f32 / (n.max(2) - 1) as f32 + rng.range(-0.05, 0.05)).clamp(0.0, 1.0);
             Driver {
                 name: name.into(),
                 nation: nation.into(),
@@ -497,11 +570,51 @@ fn pick_rivals(seed: u64) -> Vec<Driver> {
 impl Championship {
     pub fn new(seed: u64, season: u32, tier: Tier, car: u8, paint: u8, assists: u8) -> Championship {
         let mut drivers = vec![Driver { name: "You".into(), nation: String::new(), skill: 0.0, consistency: 0.0, risk: 0.0, likes: Ground::Gravel, paint }];
-        drivers.extend(pick_rivals(seed));
+        drivers.extend(pick_rivals(seed, FIELD));
         let rallies = generate_season(seed, tier, car);
+        Championship::assemble(seed, season, tier, car, paint, assists, drivers, rallies, 1)
+    }
+
+    /// An online season: `people` (name, paint; at most `MAX_HUMANS`) drive every stage
+    /// together in `car`, rivals fill the rest of the ten-car field, `rallies` rallies
+    /// (`Shape::Online`)
+    pub fn new_online(seed: u64, tier: Tier, car: u8, people: &[(String, u8)], rallies: usize, assists: u8) -> Championship {
+        let humans = people.len().clamp(1, MAX_HUMANS);
+        let mut drivers: Vec<Driver> = people
+            .iter()
+            .take(humans)
+            .map(|(name, paint)| Driver { name: name.clone(), nation: String::new(), skill: 0.0, consistency: 0.0, risk: 0.0, likes: Ground::Gravel, paint: *paint })
+            .collect();
+        while drivers.len() < humans {
+            drivers.push(Driver { name: format!("Racer {}", drivers.len() + 1), nation: String::new(), skill: 0.0, consistency: 0.0, risk: 0.0, likes: Ground::Gravel, paint: drivers.len() as u8 });
+        }
+        drivers.extend(pick_rivals(seed, FIELD + 1 - humans));
+        let rallies = generate_season_shaped(seed, tier, car, Shape::Online { rallies });
+        let paint = people.first().map_or(0, |p| p.1);
+        Championship::assemble(seed, 1, tier, car, paint, assists, drivers, rallies, humans)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(seed: u64, season: u32, tier: Tier, car: u8, paint: u8, assists: u8, drivers: Vec<Driver>, rallies: Vec<Rally>, humans: usize) -> Championship {
         let n = drivers.len();
         let results = rallies.iter().map(|_| RallyResult { retired: vec![None; n], points: vec![0; n], power_points: vec![0; n], ..Default::default() }).collect();
-        Championship { version: SAVE_VERSION, seed, season, tier, car, paint, assists, drivers, rallies, results, rally: 0, stage: 0, in_stage: false, reference: None, damage: 0.0 }
+        let damages = if humans > 1 { vec![0.0; humans] } else { Vec::new() };
+        Championship { version: SAVE_VERSION, seed, season, tier, car, paint, assists, drivers, rallies, results, rally: 0, stage: 0, in_stage: false, reference: None, damage: 0.0, humans, damages }
+    }
+
+    /// Driver `i` is a person (online: a seat), not one of the invented rivals
+    pub fn is_human(&self, i: usize) -> bool {
+        i < self.humans
+    }
+
+    /// A person's damage (driver `i` < `humans`)
+    pub fn damage_of(&self, i: usize) -> f32 {
+        if self.damages.is_empty() { if i == PLAYER { self.damage } else { 0.0 } } else { self.damages.get(i).copied().unwrap_or(0.0) }
+    }
+
+    /// Driver `i` is out of the current rally
+    pub fn retired_now(&self, i: usize) -> bool {
+        self.results.get(self.rally).is_some_and(|r| r.retired.get(i).is_some_and(|x| x.is_some()))
     }
 
     pub fn to_json(&self) -> String {
@@ -581,7 +694,7 @@ impl Championship {
             let roll = rng.f32();
             let lost = rng.range(3.0, 22.0);
             let out = rng.f32();
-            if i == PLAYER || self.results[r].retired[i].is_some() {
+            if i < self.humans || self.results[r].retired[i].is_some() {
                 continue;
             }
             let mut pace = base + d.skill * spread;
@@ -624,11 +737,15 @@ impl Championship {
         v
     }
 
-    fn record_stage(&mut self, r: usize, k: usize, player: Option<f32>, penalty: f32, damage: f32, reference: f32) {
+    /// Record stage `k` of rally `r`: the people's times (`people[i]` for driver i), the rivals
+    /// simulated. Rivals without a time retire from the rally.
+    fn record_stage(&mut self, r: usize, k: usize, people: &[Option<f32>], reference: f32) -> &mut StageResult {
         let (mut times, incidents) = self.rival_times(r, k, reference);
-        times[PLAYER] = player;
+        for (i, t) in people.iter().enumerate().take(self.humans) {
+            times[i] = *t;
+        }
         for (i, t) in times.iter().enumerate() {
-            if t.is_none() && i != PLAYER && self.results[r].retired[i].is_none() {
+            if t.is_none() && i >= self.humans && self.results[r].retired[i].is_none() {
                 self.results[r].retired[i] = Some(format!("retired on {}", self.rallies[r].stages[k].name));
             }
         }
@@ -636,12 +753,13 @@ impl Championship {
         while res.stages.len() < k {
             res.stages.push(StageResult::default());
         }
-        let sr = StageResult { times, penalty, damage, incidents, reference };
+        let sr = StageResult { times, incidents, reference, ..Default::default() };
         if res.stages.len() == k {
             res.stages.push(sr);
         } else {
             res.stages[k] = sr;
         }
+        &mut res.stages[k]
     }
 
     /// The stage under way is over. `time`: your time with penalties (None = you retired from
@@ -653,7 +771,9 @@ impl Championship {
         }
         let reference = self.reference.unwrap_or_else(|| time.unwrap_or(180.0));
         self.damage = (self.damage + damage_taken).min(DAMAGE_LIMIT);
-        self.record_stage(r, k, time, penalty, damage_taken, reference);
+        let sr = self.record_stage(r, k, &[time], reference);
+        sr.penalty = penalty;
+        sr.damage = damage_taken;
         self.in_stage = false;
         self.reference = None;
         let last = k == self.rallies[r].power_stage();
@@ -667,11 +787,67 @@ impl Championship {
         }
         if self.results[r].retired[PLAYER].is_some() || last {
             // out (or done): the rest of the rally runs without you
-            for kk in k + 1..self.rallies[r].stages.len() {
-                let reference = self.estimate_reference(r, kk);
-                self.record_stage(r, kk, None, 0.0, 0.0, reference);
+            self.run_rest_of_rally(r, k);
+        } else {
+            self.stage = k + 1;
+        }
+    }
+
+    /// Stages after `k` of rally `r` run without the people (all out, or `k` was the last),
+    /// then the rally is scored
+    fn run_rest_of_rally(&mut self, r: usize, k: usize) {
+        let nobody = vec![None; self.humans];
+        for kk in k + 1..self.rallies[r].stages.len() {
+            let reference = self.estimate_reference(r, kk);
+            self.record_stage(r, kk, &nobody, reference);
+        }
+        self.close_rally(r);
+    }
+
+    /// Online: the stage under way is over for everyone. `runs[i]`: person i's run (missing =
+    /// didn't finish). People already out of the rally drive along for fun: their runs don't
+    /// count. Applies each person's damage, the crew's repairs, retirements and the rally's end.
+    pub fn finish_stage_online(&mut self, runs: &[HumanRun]) {
+        let (r, k) = (self.rally, self.stage);
+        if r >= self.rallies.len() {
+            return;
+        }
+        let reference = self.reference.unwrap_or_else(|| self.estimate_reference(r, k));
+        let last = k == self.rallies[r].power_stage();
+        if self.damages.len() < self.humans {
+            self.damages.resize(self.humans, 0.0);
+        }
+        let stage_name = self.rallies[r].stages[k].name.clone();
+        let mut times = vec![None; self.humans];
+        let mut penalties = vec![0.0; self.humans];
+        let mut taken = vec![0.0; self.humans];
+        for h in 0..self.humans {
+            if self.results[r].retired[h].is_some() {
+                continue;
             }
-            self.close_rally(r);
+            let run = runs.get(h).copied().unwrap_or(HumanRun::DNF);
+            let dmg = if run.damage.is_finite() { run.damage.max(0.0) } else { 0.0 };
+            self.damages[h] = (self.damages[h] + dmg).min(DAMAGE_LIMIT);
+            taken[h] = dmg;
+            times[h] = run.time.filter(|t| t.is_finite() && *t > 0.0);
+            penalties[h] = if times[h].is_some() { run.penalty.max(0.0) } else { 0.0 };
+            if times[h].is_none() {
+                self.results[r].retired[h] = Some(format!("retired on {stage_name}"));
+            } else if self.damages[h] >= DAMAGE_LIMIT && !last {
+                self.results[r].retired[h] = Some("the car was too badly damaged to start the next stage".into());
+            }
+            if self.results[r].retired[h].is_none() && !last {
+                self.damages[h] *= 1.0 - self.repair_after(r, k);
+            }
+        }
+        let sr = self.record_stage(r, k, &times, reference);
+        sr.penalties = penalties;
+        sr.damages = taken;
+        self.in_stage = false;
+        self.reference = None;
+        let everyone_out = (0..self.humans).all(|h| self.results[r].retired[h].is_some());
+        if last || everyone_out {
+            self.run_rest_of_rally(r, k);
         } else {
             self.stage = k + 1;
         }
@@ -763,6 +939,7 @@ impl Championship {
             self.rally += 1;
             self.stage = 0;
             self.damage = 0.0;
+            self.damages.iter_mut().for_each(|d| *d = 0.0);
         }
     }
 
@@ -821,7 +998,12 @@ impl Championship {
 
     /// Your place in the championship (1-based)
     pub fn player_place(&self) -> usize {
-        self.standings().iter().position(|(i, _)| *i == PLAYER).unwrap_or(0) + 1
+        self.place_of(PLAYER)
+    }
+
+    /// Driver `i`'s place in the championship (1-based)
+    pub fn place_of(&self, i: usize) -> usize {
+        self.standings().iter().position(|(d, _)| *d == i).unwrap_or(0) + 1
     }
 
     /// Points still on offer in the rallies not finished yet
@@ -832,8 +1014,13 @@ impl Championship {
 
     /// Can you still win the title?
     pub fn title_alive(&self) -> bool {
+        self.title_alive_for(PLAYER)
+    }
+
+    /// Can driver `i` still win the title?
+    pub fn title_alive_for(&self, i: usize) -> bool {
         let st = self.standings();
-        let mine = self.points()[PLAYER];
+        let mine = self.points().get(i).copied().unwrap_or(0);
         let leader = st.first().map(|s| s.1).unwrap_or(0);
         mine + self.points_left() >= leader
     }
@@ -997,6 +1184,104 @@ mod tests {
         let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
         old["version"] = serde_json::json!(0);
         assert!(Championship::from_json(&old.to_string()).is_none());
+    }
+
+    fn people(n: usize) -> Vec<(String, u8)> {
+        (0..n).map(|i| (format!("Friend {i}"), i as u8)).collect()
+    }
+
+    #[test]
+    fn online_season_shape() {
+        for n in 1..=MAX_HUMANS {
+            for &rallies in &ONLINE_RALLIES {
+                let c = Championship::new_online(9, Tier::Pro, 3, &people(n), rallies, 1);
+                assert_eq!(c.humans, n);
+                assert_eq!(c.drivers.len(), FIELD + 1, "people + rivals make the usual field");
+                assert_eq!(c.drivers[0].name, "Friend 0");
+                assert!(c.drivers[n..].iter().all(|d| !d.name.starts_with("Friend")));
+                assert_eq!(c.rallies.len(), rallies);
+                for (r, rally) in c.rallies.iter().enumerate() {
+                    assert_eq!(rally.stages.len(), if r == 0 { 2 } else { 3 }, "short rallies online");
+                    assert!(rally.stages.last().unwrap().name.contains("Power Stage"));
+                    assert!(rally.stages.iter().all(|s| s.cars == vec![3] && s.distance_km() < 7.0));
+                }
+                let ids: std::collections::HashSet<_> = c.rallies.iter().flat_map(|r| r.stages.iter().map(|s| s.id.clone())).collect();
+                assert_eq!(ids.len(), c.rallies.iter().map(|r| r.stages.len()).sum::<usize>(), "stage ids are unique");
+            }
+        }
+        // more people than seats: the field stays ten strong
+        let c = Championship::new_online(9, Tier::Pro, 3, &people(6), 2, 1);
+        assert_eq!((c.humans, c.drivers.len()), (MAX_HUMANS, FIELD + 1));
+    }
+
+    #[test]
+    fn online_stages_score_everyone() {
+        let mut c = Championship::new_online(21, Tier::Junior, 2, &people(3), 3, 1);
+        let mut stages = 0;
+        while !c.season_over() {
+            if c.rally_done() {
+                c.next_rally();
+                assert!(c.damages.iter().all(|d| *d == 0.0), "the cars are fixed between rallies");
+                continue;
+            }
+            let reference = 40.0 * c.current_stage().unwrap().distance_km();
+            c.begin_stage(reference);
+            let (r, k) = (c.rally, c.stage);
+            stages += 1;
+            // friend 0 flies, friend 1 is steady but bins it on the first stage of rally 2,
+            // friend 2 never makes it to the finish of rally 3's opening stage
+            let crash = r == 1 && k == 0;
+            let runs = [
+                HumanRun { time: Some(reference * 0.85), penalty: 0.0, damage: 0.02 },
+                HumanRun { time: Some(reference * 1.02 + if crash { 20.0 } else { 0.0 }), penalty: if crash { 20.0 } else { 0.0 }, damage: if crash { 1.2 } else { 0.05 } },
+                if r == 2 && k == 0 { HumanRun::DNF } else { HumanRun { time: Some(reference * 1.2), penalty: 10.0, damage: 0.1 } },
+            ];
+            c.finish_stage_online(&runs);
+            let sr = &c.results[r].stages[k];
+            assert_eq!(sr.penalties.len(), 3);
+            if crash {
+                assert!(c.results[r].retired[1].is_some(), "wrecked: out of the rally");
+                assert!(c.results[r].retired[0].is_none() && c.results[r].retired[2].is_none(), "the others go on");
+                assert_eq!(c.stage, 1);
+            }
+            if c.rally == r && !c.rally_done() && !c.retired_now(2) {
+                // damage is per person, patched up by the crew
+                assert!(c.damages[0] < c.damages[2], "{:?}", c.damages);
+                assert!(c.damage_of(2) < 0.1 * (k + 1) as f32);
+            }
+        }
+        assert_eq!(stages, 2 + 3 + 3);
+        // friend 0 wins everything they enter; friend 1 scores nothing in rally 2
+        assert_eq!(c.place_of(0), 1, "{:?}", c.standings());
+        assert_eq!(c.results[1].points[1], 0);
+        assert_eq!(c.results[2].points[2], 0);
+        assert!(c.results[2].retired[2].as_deref().unwrap().contains("retired on"));
+        // the rivals' times don't depend on what the people did
+        let mut d = Championship::new_online(21, Tier::Junior, 2, &people(3), 3, 1);
+        let reference = 40.0 * d.current_stage().unwrap().distance_km();
+        d.begin_stage(reference);
+        d.finish_stage_online(&[HumanRun::DNF, HumanRun::DNF, HumanRun::DNF]);
+        for i in 3..d.drivers.len() {
+            assert_eq!(d.results[0].stages[0].times[i], c.results[0].stages[0].times[i]);
+        }
+        // everyone out on the first stage: the rest of the rally runs without them
+        assert!(d.rally_done());
+        assert_eq!(d.results[0].stages.len(), 2);
+        assert!(d.results[0].points[..3].iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn local_saves_without_online_fields_still_load() {
+        let c = Championship::new(5, 1, Tier::Junior, 2, 0, 1);
+        assert_eq!(c.humans, 1);
+        let mut v: serde_json::Value = serde_json::from_str(&c.to_json()).unwrap();
+        v.as_object_mut().unwrap().remove("humans");
+        v.as_object_mut().unwrap().remove("damages");
+        let back = Championship::from_json(&v.to_string()).expect("an older save loads");
+        assert_eq!(back.humans, 1);
+        assert_eq!(back.damage_of(PLAYER), 0.0);
+        // and the local season's rivals are still nine
+        assert_eq!(back.drivers.len(), FIELD + 1);
     }
 
     #[test]

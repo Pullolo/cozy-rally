@@ -60,7 +60,7 @@ pub enum EventKind {
     Together,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageDef {
     /// Stable unique id, e.g. "c1s2-hazel-hollow"
     pub id: String,

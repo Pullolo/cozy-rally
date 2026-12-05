@@ -35,6 +35,8 @@ pub struct NetClient {
     pub leader: PlayerId,
     pub settings: Option<RaceSettings>,
     pub race_running: bool,
+    /// The server's online championship (None = single races)
+    pub champ: Option<OnlineChamp>,
     /// Smoothed round trip time (ms)
     pub rtt_ms: f32,
     pending: Option<mpsc::Receiver<Result<TcpStream, String>>>,
@@ -99,6 +101,7 @@ impl NetClient {
             leader: 0,
             settings: None,
             race_running: false,
+            champ: None,
             rtt_ms: 0.0,
             pending: Some(rx),
             conn: None,
@@ -255,6 +258,7 @@ impl NetClient {
                 ServerMsg::Finished { id, time } => events.push(NetEvent::Finished { id, time }),
                 ServerMsg::Left { id } => events.push(NetEvent::Left { id }),
                 ServerMsg::RaceOver { race_id, results } => events.push(NetEvent::RaceOver { race_id, results }),
+                ServerMsg::Champ(c) => self.champ = c.map(|b| *b),
             }
         }
         if std::mem::take(&mut self.open_udp_pending) {

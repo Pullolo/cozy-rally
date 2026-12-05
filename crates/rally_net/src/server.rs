@@ -1,15 +1,22 @@
-//! Self-hostable race server: lobby, leader, synchronised start, snapshot relay, results.
+//! Self-hostable race server: lobby, leader, synchronised start, snapshot relay, results,
+//! and the online championship (the season, its people, the course car, scoring each stage).
 //! Single-threaded and non-blocking; call `poll` in a loop (the `rally_server` binary does).
+//! The course car's reference runs are the only work done off-thread.
 use crate::conn::Conn;
 use crate::protocol::*;
+use rally_core::championship::{Championship, HumanRun, Tier, MAX_HUMANS, RALLIES};
 use std::io;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Wait this long for slow loaders before starting anyway
 const LOAD_TIMEOUT: Duration = Duration::from_secs(25);
 /// After the first finisher the others get this long
 const FINISH_GRACE: Duration = Duration::from_secs(60);
+/// Championship stages: not finishing is retiring from the rally, so the slower friends get
+/// longer (a stage takes 2-5 minutes)
+const FINISH_GRACE_CHAMP: Duration = Duration::from_secs(180);
 /// Drop clients that sent nothing for this long
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Hard cap on a race (someone parked forever)
@@ -44,6 +51,15 @@ struct RaceRun {
     first_finish: Option<Instant>,
 }
 
+/// The online championship under way
+struct ChampRun {
+    state: OnlineChamp,
+    /// The course car on the next stage, off-thread: (stage id, time)
+    reference_rx: Option<mpsc::Receiver<(String, f32)>>,
+    /// Championship stage under way: (player, penalty, damage) reported at the finish
+    reports: Vec<(PlayerId, f32, f32)>,
+}
+
 pub struct Server {
     listener: TcpListener,
     /// Snapshots, same port number as the listener
@@ -56,6 +72,10 @@ pub struct Server {
     race: Option<RaceRun>,
     next_race: u32,
     lobby_dirty: bool,
+    champ: Option<ChampRun>,
+    champ_dirty: bool,
+    /// Tests: skip the course car's drive (its time is estimated from the stage's length)
+    pub quick_reference: bool,
 }
 
 impl Server {
@@ -64,7 +84,12 @@ impl Server {
         listener.set_nonblocking(true)?;
         // UDP on the same port; without it everything still works over TCP
         let udp = UdpSocket::bind(listener.local_addr()?).and_then(|u| u.set_nonblocking(true).map(|_| u)).ok();
-        Ok(Server { listener, udp, name: name.to_string(), clients: Vec::new(), next_id: 1, leader: None, settings: None, race: None, next_race: 1, lobby_dirty: false })
+        Ok(Server { listener, udp, name: name.to_string(), clients: Vec::new(), next_id: 1, leader: None, settings: None, race: None, next_race: 1, lobby_dirty: false, champ: None, champ_dirty: false, quick_reference: false })
+    }
+
+    /// The online championship under way, if any
+    pub fn champ(&self) -> Option<&OnlineChamp> {
+        self.champ.as_ref().map(|c| &c.state)
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -114,6 +139,13 @@ impl Server {
         for (id, name) in gone {
             log.push(format!("{name} left"));
             self.remove_from_race(id);
+            // their seat in the championship waits for them (same name to take it back)
+            if let Some(ch) = self.champ.as_mut() {
+                for seat in ch.state.seats.iter_mut().filter(|s| s.player == Some(id)) {
+                    seat.player = None;
+                    self.champ_dirty = true;
+                }
+            }
             self.broadcast(&ServerMsg::Left { id }, None);
             if self.leader == Some(id) {
                 self.leader = self.clients.iter().find(|c| c.info.is_some()).map(|c| c.id);
@@ -121,9 +153,15 @@ impl Server {
             self.lobby_dirty = true;
         }
         self.update_race(now, &mut log);
+        self.poll_reference(&mut log);
         if self.lobby_dirty {
             self.lobby_dirty = false;
             self.send_lobby();
+        }
+        if self.champ_dirty {
+            self.champ_dirty = false;
+            let msg = ServerMsg::Champ(self.champ.as_ref().map(|c| Box::new(c.state.clone())));
+            self.broadcast(&msg, None);
         }
         for c in self.clients.iter_mut() {
             c.conn.flush();
@@ -165,10 +203,22 @@ impl Server {
                 }
                 let name = clean_name(&name, id);
                 log.push(format!("{name} joined (id {id})"));
+                // back in the championship: a free seat with this name is theirs again
+                if let Some(ch) = self.champ.as_mut() {
+                    if let Some(seat) = ch.state.seats.iter_mut().find(|s| s.player.is_none() && s.name.trim().eq_ignore_ascii_case(name.trim())) {
+                        seat.player = Some(id);
+                        log.push(format!("{name} is back in the championship"));
+                        self.champ_dirty = true;
+                    }
+                }
                 self.clients[ci].info = Some(PlayerInfo { id, name, car, paint, ready: false, ping_ms: 0, racing: false, udp: false });
                 let udp_token = if self.udp.is_some() { self.clients[ci].token } else { 0 };
                 let welcome = ServerMsg::Welcome { id, server_name: self.name.clone(), udp_token };
                 self.clients[ci].conn.send(&welcome);
+                if let Some(ch) = &self.champ {
+                    let msg = ServerMsg::Champ(Some(Box::new(ch.state.clone())));
+                    self.clients[ci].conn.send(&msg);
+                }
                 if self.leader.is_none() {
                     self.leader = Some(id);
                 }
@@ -189,7 +239,7 @@ impl Server {
                 self.lobby_dirty = true;
             }
             ClientMsg::SetSettings(s) => {
-                if self.leader == Some(id) && self.race.is_none() {
+                if self.leader == Some(id) && self.race.is_none() && self.champ.is_none() {
                     // switching rally <-> circuit changes everyone's car: ask them to ready up again
                     if self.settings.as_ref().is_some_and(|o| o.track.discipline != s.track.discipline) {
                         for i in self.clients.iter_mut().filter_map(|c| c.info.as_mut()) {
@@ -202,7 +252,31 @@ impl Server {
             }
             ClientMsg::StartRace => {
                 if self.leader == Some(id) && self.race.is_none() {
-                    self.start_race(now, log);
+                    if self.champ.is_some() {
+                        self.start_champ_stage(now, log);
+                    } else if self.settings.as_ref().is_some_and(|s| s.champ.is_some()) {
+                        self.create_champ(log);
+                    } else {
+                        self.start_race(now, log);
+                    }
+                }
+            }
+            ClientMsg::ChampReport { race_id, penalty, damage } => {
+                let in_stage = self.race.as_ref().is_some_and(|r| r.start.race_id == race_id && r.start.champ.is_some() && r.racers.contains(&id));
+                if let (true, Some(ch)) = (in_stage, self.champ.as_mut()) {
+                    ch.reports.retain(|(p, _, _)| *p != id);
+                    let ok = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+                    ch.reports.push((id, ok(penalty), ok(damage)));
+                }
+            }
+            ClientMsg::EndChamp => {
+                if self.leader == Some(id) && self.race.is_none() && self.champ.take().is_some() {
+                    log.push("championship closed".into());
+                    for i in self.clients.iter_mut().filter_map(|c| c.info.as_mut()) {
+                        i.ready = false;
+                    }
+                    self.champ_dirty = true;
+                    self.lobby_dirty = true;
                 }
             }
             ClientMsg::Loaded { race_id } => {
@@ -314,6 +388,17 @@ impl Server {
 
     fn start_race(&mut self, now: Instant, log: &mut Vec<String>) {
         let Some(settings) = self.settings.clone() else { return };
+        let grid = self.make_grid();
+        if grid.is_empty() {
+            return;
+        }
+        let race_id = self.next_race;
+        self.next_race += 1;
+        self.launch(RaceStart { race_id, settings, grid, champ: None }, now, log);
+    }
+
+    /// Everyone in the lobby, in join order, with told-apart paints
+    fn make_grid(&self) -> Vec<GridEntry> {
         let mut grid: Vec<GridEntry> = self.clients.iter().filter_map(|c| c.info.as_ref()).map(|i| GridEntry { id: i.id, name: i.name.clone(), car: i.car, paint: i.paint }).collect();
         // friends who picked the same paint get told apart: later joiners shift to a free colour
         for k in 1..grid.len() {
@@ -325,12 +410,12 @@ impl Server {
             }
             grid[k].paint = p;
         }
-        if grid.is_empty() {
-            return;
-        }
-        let race_id = self.next_race;
-        self.next_race += 1;
-        let start = RaceStart { race_id, settings, grid };
+        grid
+    }
+
+    /// Send a race to everyone and run it
+    fn launch(&mut self, start: RaceStart, now: Instant, log: &mut Vec<String>) {
+        let race_id = start.race_id;
         log.push(format!("race {race_id} starting with {} players", start.grid.len()));
         self.broadcast(&ServerMsg::Start(start.clone()), None);
         let racers = start.grid.iter().map(|g| g.id).collect();
@@ -365,7 +450,8 @@ impl Server {
         }
         let r = self.race.as_ref().unwrap();
         let all_done = r.racers.iter().all(|p| r.finished.iter().any(|(f, _)| f == p));
-        let grace_over = r.first_finish.is_some_and(|t| now.duration_since(t) > FINISH_GRACE);
+        let grace = if r.start.champ.is_some() { FINISH_GRACE_CHAMP } else { FINISH_GRACE };
+        let grace_over = r.first_finish.is_some_and(|t| now.duration_since(t) > grace);
         let too_long = now.duration_since(r.started_at) > RACE_MAX;
         if (r.go_sent && all_done) || grace_over || too_long || r.racers.is_empty() {
             let mut finished = r.finished.clone();
@@ -378,6 +464,10 @@ impl Server {
             }
             let race_id = r.start.race_id;
             log.push(format!("race {race_id} over"));
+            if let Some(link) = r.start.champ.clone() {
+                let grid: Vec<PlayerId> = r.start.grid.iter().map(|g| g.id).collect();
+                self.score_champ_stage(&link, &grid, &finished, log);
+            }
             self.race = None;
             for c in self.clients.iter_mut() {
                 if let Some(i) = c.info.as_mut() {
@@ -387,6 +477,132 @@ impl Server {
             self.broadcast(&ServerMsg::RaceOver { race_id, results }, None);
             self.lobby_dirty = true;
         }
+    }
+
+    // ------------------------------------------------------------ online championship
+
+    /// The leader started the championship the lobby's settings describe: everyone in the
+    /// lobby gets a seat (up to MAX_HUMANS), the course car heads out on the first stage
+    fn create_champ(&mut self, log: &mut Vec<String>) {
+        let Some(settings) = self.settings.clone() else { return };
+        let Some(setup) = settings.champ else { return };
+        let people: Vec<(PlayerId, String, u8)> = self.clients.iter().filter_map(|c| c.info.as_ref()).take(MAX_HUMANS).map(|i| (i.id, i.name.clone(), i.paint)).collect();
+        if people.is_empty() {
+            return;
+        }
+        let tier = Tier::ALL[(setup.tier as usize).min(Tier::ALL.len() - 1)];
+        let rallies = (setup.rallies as usize).clamp(1, RALLIES);
+        let specs = rally_core::vehicle::car_specs();
+        let rally_car = |c: u8| specs.get(c as usize).is_some_and(|s| s.class == rally_core::vehicle::CarClass::Rally);
+        let car = settings.same_car.filter(|c| rally_car(*c)).unwrap_or(rally_core::campaign_run::REFERENCE_CAR);
+        let seed = make_token(people[0].0) % 1_000_000_007;
+        let names: Vec<(String, u8)> = people.iter().map(|(_, n, p)| (n.clone(), *p)).collect();
+        let season = Championship::new_online(seed, tier, car, &names, rallies, settings.assists.unwrap_or(1));
+        let seats = people.iter().map(|(id, name, paint)| ChampSeat { name: name.clone(), paint: *paint, player: Some(*id) }).collect();
+        log.push(format!("championship: {} rallies, {} tier, {} people", rallies, tier.name(), people.len()));
+        self.champ = Some(ChampRun {
+            state: OnlineChamp { season, seats, contact: settings.contact, assists: settings.assists, next_reference: None, last: None, serial: 0 },
+            reference_rx: None,
+            reports: Vec::new(),
+        });
+        for i in self.clients.iter_mut().filter_map(|c| c.info.as_mut()) {
+            i.ready = false;
+        }
+        self.start_reference();
+        self.champ_dirty = true;
+        self.lobby_dirty = true;
+    }
+
+    /// Send the course car down the next stage (off-thread); its time sets the rivals' pace
+    fn start_reference(&mut self) {
+        let quick = self.quick_reference;
+        let Some(ch) = self.champ.as_mut() else { return };
+        ch.state.next_reference = None;
+        ch.reference_rx = None;
+        let Some(def) = ch.state.season.current_stage().cloned() else { return };
+        let car = ch.state.season.car;
+        let (tx, rx) = mpsc::channel();
+        if quick {
+            let _ = tx.send((def.id.clone(), def.distance_km() * 42.0));
+        } else {
+            std::thread::spawn(move || {
+                let km = def.distance_km();
+                let track = std::sync::Arc::new(rally_core::track::Track::generate(&def.params));
+                let t = rally_core::campaign_run::reference_run_on(track, car).map(|r| r.time).filter(|t| t.is_finite() && *t > 0.0).unwrap_or(km * 45.0);
+                let _ = tx.send((def.id, t));
+            });
+        }
+        ch.reference_rx = Some(rx);
+    }
+
+    fn poll_reference(&mut self, log: &mut Vec<String>) {
+        let Some(ch) = self.champ.as_mut() else { return };
+        let Some(rx) = &ch.reference_rx else { return };
+        if let Ok((id, t)) = rx.try_recv() {
+            ch.reference_rx = None;
+            if let Some(def) = ch.state.season.current_stage().filter(|d| d.id == id) {
+                log.push(format!("course car: {} in {:.1}s", def.name, t));
+                ch.state.next_reference = Some(t);
+                self.champ_dirty = true;
+            }
+        }
+    }
+
+    /// The leader starts the next stage (once the course car is back): an ordinary race on
+    /// it, in the season's car, everyone in the lobby on the grid (guests aren't scored)
+    fn start_champ_stage(&mut self, now: Instant, log: &mut Vec<String>) {
+        let grid = self.make_grid();
+        let Some(ch) = self.champ.as_mut() else { return };
+        let Some(reference) = ch.state.next_reference else { return };
+        let season = &mut ch.state.season;
+        let Some(def) = season.current_stage().cloned() else { return };
+        if grid.is_empty() {
+            return;
+        }
+        let (rally, stage) = (season.rally as u8, season.stage as u8);
+        season.begin_stage(reference);
+        ch.reports.clear();
+        let seats = grid.iter().map(|g| ch.state.seat_of(g.id).map(|s| s as u8)).collect();
+        let settings = RaceSettings { track: def.params.clone(), laps: 1, contact: ch.state.contact, assists: ch.state.assists, same_car: Some(ch.state.season.car), message: None, champ: None };
+        log.push(format!("championship: rally {} stage {} - {}", rally + 1, stage + 1, def.name));
+        let race_id = self.next_race;
+        self.next_race += 1;
+        self.champ_dirty = true;
+        self.launch(RaceStart { race_id, settings, grid, champ: Some(ChampLink { rally, stage, seats, reference }) }, now, log);
+    }
+
+    /// A championship stage is over: score it for everyone (a seat nobody drove, or a DNF,
+    /// is retiring from the rally), then on to the next stage (or rally) and its course car
+    fn score_champ_stage(&mut self, link: &ChampLink, grid: &[PlayerId], finished: &[(PlayerId, f32)], log: &mut Vec<String>) {
+        let Some(ch) = self.champ.as_mut() else { return };
+        let season = &mut ch.state.season;
+        if season.rally != link.rally as usize || season.stage != link.stage as usize || !season.in_stage {
+            return;
+        }
+        let runs: Vec<HumanRun> = (0..season.humans)
+            .map(|h| {
+                let Some(id) = link.seats.iter().position(|s| *s == Some(h as u8)).and_then(|gi| grid.get(gi).copied()) else { return HumanRun::DNF };
+                let Some(&(_, time)) = finished.iter().find(|(p, _)| *p == id) else { return HumanRun::DNF };
+                let (penalty, damage) = ch.reports.iter().find(|(p, _, _)| *p == id).map_or((0.0, 0.0), |r| (r.1, r.2));
+                HumanRun { time: Some(time), penalty, damage }
+            })
+            .collect();
+        season.finish_stage_online(&runs);
+        ch.state.last = Some((link.rally, link.stage));
+        ch.state.serial += 1;
+        let r = link.rally as usize;
+        if season.rally_done() {
+            let winner = season.rally_order(r).first().map(|(i, _)| season.drivers[*i].name.clone()).unwrap_or_default();
+            log.push(format!("championship: {} won by {winner}", season.rallies[r].name));
+            season.next_rally();
+        }
+        if season.season_over() {
+            let champion = season.standings().first().map(|(i, _)| season.drivers[*i].name.clone()).unwrap_or_default();
+            log.push(format!("championship over: {champion} is the champion"));
+        }
+        ch.reports.clear();
+        self.start_reference();
+        self.champ_dirty = true;
     }
 
     fn send_lobby(&mut self) {
