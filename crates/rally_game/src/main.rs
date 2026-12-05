@@ -1787,7 +1787,8 @@ impl App {
         if !sess.paused && vps.len() == 1 && !self.hooks.no_hud && !cutaway {
             touch::draw(settings::get().touch_steer);
         }
-        if let Some(n) = &sess.night {
+        // (beam pill and lamp message are HUD too: clean screenshot frames leave them out)
+        if let Some(n) = sess.night.as_ref().filter(|_| !self.hooks.no_hud) {
             let s = scale();
             for (i, vp) in vps.iter().enumerate() {
                 let Some(p) = sess.players.get(i) else { continue };
