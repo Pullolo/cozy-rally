@@ -252,7 +252,7 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
             let loose = match biome {
                 Biome::Meadow | Biome::Coast | Biome::Poland | Biome::Croatia => Surface::Gravel,
                 Biome::Autumn | Biome::Desert | Biome::Forest | Biome::Philippines | Biome::RiceTerraces | Biome::CottonSavanna => Surface::Dirt,
-                Biome::Snow | Biome::Taiga => Surface::Snow,
+                Biome::Snow | Biome::Taiga | Biome::BirchForest => Surface::Snow,
             };
             let changes = if open.is_some() { ((span_len / 900.0) as usize / 2 * 2).max(4) } else if len > 2200.0 { 6 } else { 4 };
             (Surface::Asphalt, Some(loose), changes)
@@ -330,7 +330,7 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
     // ---- patches
     let patch_surface = match biome {
         // polished ice where the sun never reaches
-        Biome::Snow | Biome::Taiga => Surface::Ice,
+        Biome::Snow | Biome::Taiga | Biome::BirchForest => Surface::Ice,
         Biome::Autumn | Biome::Meadow | Biome::Poland | Biome::RiceTerraces => Surface::Mud,
         // red earth washed onto the concrete by the rains
         Biome::Philippines => Surface::Dirt,
@@ -353,6 +353,8 @@ pub fn plan_ex(biome: Biome, mode: SurfaceMode, difficulty: u8, features: &[Feat
         Biome::RiceTerraces => [1, 1, 2],
         Biome::CottonSavanna => [1, 2, 3],
         Biome::Croatia => [0, 1, 2],
+        // shaded corners polished by the traffic, now and then
+        Biome::BirchForest => [0, 1, 2],
     }][0];
     let mut count = match mode {
         SurfaceMode::BiomeDefault | SurfaceMode::Mixed => full[d],

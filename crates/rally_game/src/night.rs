@@ -51,8 +51,17 @@ struct PostLight {
     head: Vec3,
     dir: Vec3,
     range: f32,
-    /// A campfire / bonfire: orange, wide, flickering (else a floodlight mast)
-    fire: bool,
+    kind: Glow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Glow {
+    /// A floodlight mast aimed at the track
+    Flood,
+    /// A campfire / bonfire: orange, wide, flickering
+    Fire,
+    /// Christmas tree fairy lights or a roadside lantern: a soft warm glow and a small pool
+    Festive,
 }
 
 /// Car headlamps take at most this many lights; floodlights get the rest
@@ -82,19 +91,32 @@ impl Night {
                 let q = track.query(head, None);
                 let aim = track.samples[q.index].pos;
                 let to = aim - head;
-                PostLight { head, dir: to.normalize_or(Vec3::NEG_Y), range: to.length() + 20.0, fire: false }
+                PostLight { head, dir: to.normalize_or(Vec3::NEG_Y), range: to.length() + 20.0, kind: Glow::Flood }
             })
             // campfires and midsummer bonfires light up the night around them
-            .chain(track.props.iter().filter(|p| p.kind == rally_core::track::PropKind::Campfire).map(|p| PostLight { head: p.pos + Vec3::Y * 3.2, dir: Vec3::NEG_Y, range: 20.0, fire: true }))
+            .chain(track.props.iter().filter(|p| p.kind == rally_core::track::PropKind::Campfire).map(|p| PostLight { head: p.pos + Vec3::Y * 3.2, dir: Vec3::NEG_Y, range: 20.0, kind: Glow::Fire }))
+            // fairy lights on the Christmas trees and the lantern flames of the birch forest
+            .chain(track.props.iter().filter_map(|p| {
+                let (s, c) = p.rot_y.sin_cos();
+                match p.kind {
+                    rally_core::track::PropKind::ChristmasTree => Some(PostLight { head: p.pos + Vec3::Y * (2.3 * p.scale), dir: Vec3::NEG_Y, range: 9.0, kind: Glow::Festive }),
+                    rally_core::track::PropKind::Lantern => {
+                        // the lantern hangs off its arm toward local -Z (see models::props::lantern)
+                        let lz = -0.38 * p.scale;
+                        Some(PostLight { head: p.pos + Vec3::new(s * lz, 1.13 * p.scale, c * lz), dir: Vec3::NEG_Y, range: 5.0, kind: Glow::Festive })
+                    }
+                    _ => None,
+                }
+            }))
             .collect();
         let firefly_color = match biome {
-            Biome::Snow | Biome::Taiga => [0.0; 3], // no fireflies in the snow
+            Biome::Snow | Biome::Taiga | Biome::BirchForest => [0.0; 3], // no fireflies in the snow
             Biome::Desert => [1.0, 0.75, 0.45],
             Biome::Coast | Biome::Croatia => [0.55, 1.0, 0.85],
             _ => [0.85, 1.0, 0.45],
         };
         Night { lamps: vec![[1.0, 1.0]; cars], high: vec![std::env::var("COZY_HIGHBEAM").is_ok_and(|v| v == "1"); cars], lamp_msg: vec![f32::INFINITY; cars], fireflies: Vec::new(), firefly_color, seed: seed as u32, posts, beam_reach: vec![0.0; cars], power: match biome {
-            Biome::Snow | Biome::Taiga => 0.62,
+            Biome::Snow | Biome::Taiga | Biome::BirchForest => 0.62,
             Biome::Desert => 0.82,
             _ => 1.0,
         } }
@@ -266,7 +288,13 @@ impl Night {
             if w <= 0.01 {
                 continue;
             }
-            if p.fire {
+            if p.kind == Glow::Festive {
+                // a small soft pool of warm light on the snow
+                let k = (if p.range > 6.0 { 1.3 } else { 0.8 }) * w;
+                out.push(SpotLight { pos: p.head, dir: p.dir, color: [1.0 * k, 0.74 * k, 0.42 * k], range: p.range, cos_inner: 55f32.to_radians().cos(), cos_outer: 88f32.to_radians().cos() });
+                continue;
+            }
+            if p.kind == Glow::Fire {
                 // a wide warm pool that flickers like flames
                 let flick = 0.85 + 0.15 * ((time * 11.0 + p.head.x).sin() * (time * 7.3 + p.head.z).sin());
                 let k = 2.6 * w * flick;
@@ -295,11 +323,15 @@ impl Night {
             let right = tc.cross(Vec3::Y).normalize_or_zero();
             let up = right.cross(tc);
             // halo: bright core fading to a transparent ring (bigger far away so it reads)
-            let r = if p.fire { 2.4 + d * 0.012 } else { 1.1 + d * 0.012 };
+            let (r, core, cc, a) = match p.kind {
+                Glow::Fire => (2.4 + d * 0.012, p.head - Vec3::Y * 2.4 + tc * 0.6, [1.0, 0.62, 0.25], 0.95),
+                Glow::Flood => (1.1 + d * 0.012, p.head - Vec3::Y * 0.08 + tc * 0.4, [1.0, 0.86, 0.62], 0.95),
+                // a whole Christmas tree glows softly; a lantern is a small bright point
+                Glow::Festive if p.range > 6.0 => (2.3 + d * 0.008, p.head + tc * 1.4, [1.0, 0.8, 0.5], 0.42),
+                Glow::Festive => (0.55 + d * 0.006, p.head + tc * 0.2, [1.0, 0.84, 0.55], 0.8),
+            };
             let b = verts.len() as u16;
-            let core = if p.fire { p.head - Vec3::Y * 2.4 + tc * 0.6 } else { p.head - Vec3::Y * 0.08 + tc * 0.4 };
-            let cc = if p.fire { [1.0, 0.62, 0.25] } else { [1.0, 0.86, 0.62] };
-            verts.push(Vertex { pos: core.to_array(), normal: [0.0, 1.0, 0.0], color: rgba(cc, 0.95) });
+            verts.push(Vertex { pos: core.to_array(), normal: [0.0, 1.0, 0.0], color: rgba(cc, a) });
             let ring = 10u16;
             for j in 0..ring {
                 let a = j as f32 / ring as f32 * std::f32::consts::TAU;

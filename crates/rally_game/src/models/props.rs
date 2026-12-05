@@ -30,6 +30,7 @@ fn biome_of(style: &BiomeStyle) -> Biome {
         "Rice Terraces" => Biome::RiceTerraces,
         "Cotton Savanna" => Biome::CottonSavanna,
         "Croatian Coast" => Biome::Croatia,
+        "Snowy Birch Forest" => Biome::BirchForest,
         _ => Biome::Meadow,
     }
 }
@@ -196,7 +197,7 @@ fn birch(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
         Biome::Autumn => [0.98, 0.78, 0.25],
         Biome::Snow => [0.85, 0.75, 0.35],
         // hoarfrost on the bare winter birches
-        Biome::Taiga => [0.90, 0.91, 0.96],
+        Biome::Taiga | Biome::BirchForest => [0.90, 0.91, 0.96],
         _ => mix(style.leaves[1], [0.75, 0.85, 0.35], 0.4),
     };
     let mk = m.mark();
@@ -410,7 +411,7 @@ fn rock(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
         Biome::Meadow | Biome::Autumn | Biome::Coast if p.variant % 2 == 0 => {
             m.blob(f.at(-0.05, 0.92, 0.05), Vec3::new(0.6, 0.12, 0.5), 2, 6, rgb([0.42, 0.62, 0.3]));
         }
-        Biome::Snow | Biome::Taiga => {
+        Biome::Snow | Biome::Taiga | Biome::BirchForest => {
             m.blob(f.at(-0.05, 0.9, 0.05), Vec3::new(0.6, 0.14, 0.5), 2, 6, rgb(SNOW));
         }
         _ => {}
@@ -457,6 +458,8 @@ fn grass(m: &mut MeshBuilder, f: &Frame, style: &BiomeStyle) {
         Biome::Autumn => [0.72, 0.62, 0.3],
         Biome::Desert => [0.78, 0.7, 0.42],
         Biome::Snow | Biome::Taiga => [0.55, 0.62, 0.5],
+        // dry winter stalks and seed heads poking out of the drift
+        Biome::BirchForest => [0.70, 0.58, 0.40],
         _ => shade(style.ground_a, 0.85),
     };
     let mk = m.mark();
@@ -535,7 +538,7 @@ fn cottage(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
         Biome::Poland => [[0.78, 0.35, 0.28], [0.58, 0.46, 0.32], [0.36, 0.44, 0.6]][p.variant as usize % 3],
         Biome::Coast => [0.35, 0.55, 0.8],
         Biome::Autumn => [0.65, 0.35, 0.25],
-        Biome::Snow | Biome::Taiga => SNOW,
+        Biome::Snow | Biome::Taiga | Biome::BirchForest => SNOW,
         _ => [[0.85, 0.42, 0.35], [0.82, 0.68, 0.42], [0.45, 0.6, 0.82]][p.variant as usize % 3],
     };
     let (hx, hz, h) = (3.0, 2.3, 2.6);
@@ -1298,6 +1301,7 @@ fn ski_cabin(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let (hx, hz, h) = (3.0, 2.4, 2.6);
     plinth(m, f, hx, hz);
     // the taiga's cabins are painted Falu red
+    let festive = biome_of(style) == Biome::BirchForest;
     let logs = if biome_of(style) == Biome::Taiga { [[0.66, 0.22, 0.18], [0.6, 0.19, 0.16]] } else { [[0.55, 0.38, 0.26], [0.5, 0.34, 0.23]] };
     for k in 0..8 {
         // logs stack edge to edge (no overlapping bands) and alternate a little in depth
@@ -1323,6 +1327,9 @@ fn ski_cabin(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     // snow drifts
     for k in 0..3 {
         m.blob(f.at(-hx + k as f32 * 2.5, 0.0, hz + 0.4), Vec3::new(1.0, 0.4, 0.6), 2, 6, rgb(SNOW));
+    }
+    if festive {
+        cabin_festive(m, f, hx, hz, h);
     }
 }
 
@@ -2016,6 +2023,10 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         StoneHouse => stone_house(m, &f, p),
         Sailboat => sailboat(m, &f, p),
         Lavender => lavender(m, &f, p),
+        WinterBirch => winter_birch(m, &f, p, style),
+        ChristmasTree => christmas_tree(m, &f, p, style),
+        Lantern => lantern(m, &f, p),
+        Sleigh => sleigh(m, &f, p),
     }
 }
 
@@ -2911,6 +2922,7 @@ pub fn catalogue_kinds(b: Biome) -> Vec<(PropKind, u8)> {
         Biome::Croatia => &[(BlackPine, 0), (BlackPine, 1), (Cypress, 0), (Olive, 0), (Olive, 2), (StoneWall, 0), (StoneHouse, 0), (StoneHouse, 1), (StoneHouse, 2), (Sailboat, 0), (Sailboat, 1), (Lavender, 0), (Lighthouse, 0), (Sheep, 0)],
         Biome::Philippines => &[(Palm, 0), (Banana, 0), (BahayKubo, 0), (BahayKubo, 1), (Carabao, 0), (Carabao, 1), (Jeepney, 0), (Jeepney, 1), (Jeepney, 2), (Church, 1)],
         Biome::Taiga => &[(SnowSpruce, 0), (SnowSpruce, 1), (SnowPine, 0), (SnowPine, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (FrozenPond, 0), (Reindeer, 0), (Reindeer, 1), (Campfire, 1), (Campfire, 3)],
+        Biome::BirchForest => &[(WinterBirch, 0), (WinterBirch, 1), (WinterBirch, 2), (WinterBirch, 3), (ChristmasTree, 0), (ChristmasTree, 1), (Lantern, 0), (Sleigh, 0), (Sleigh, 1), (SkiCabin, 0), (SnowSpruce, 0), (LogPile, 0), (Snowman, 0), (FrozenPond, 0), (Deer, 0)],
     };
     v.extend_from_slice(special);
     v
@@ -3214,4 +3226,360 @@ fn lavender(m: &mut MeshBuilder, f: &Frame, _p: &Prop) {
         }
     }
     m.sway_since(mk, |_| 0.2);
+}
+
+// ------------------------------------------------------------------ Snowy Birch Forest
+
+/// Warm white of fairy lights and candle flames (vertex colours top out at 1)
+const FAIRY: [f32; 3] = [1.0, 0.93, 0.62];
+const BAUBLE_RED: [f32; 3] = [0.76, 0.10, 0.14];
+const GOLD: [f32; 3] = [0.96, 0.76, 0.30];
+const SPRUCE_GREEN: [f32; 3] = [0.14, 0.32, 0.24];
+
+/// A leaning trunk from local `base` rising `h` metres toward `top_off` (horizontal offset of
+/// its top). Returns (axis start, unit axis, length).
+fn lean_axis(base: Vec3, h: f32, top_off: Vec3) -> (Vec3, Vec3, f32) {
+    let d = Vec3::Y * h + top_off;
+    let len = d.length();
+    (base, d / len, len)
+}
+
+/// One white birch trunk with its dark lenticel marks (flat quads just proud of the bark).
+/// The tube has no end caps: its foot is buried in the drift and its tip inside the crown
+/// (there are thousands of these, so every hidden triangle counts).
+fn birch_trunk(m: &mut MeshBuilder, f: &Frame, base: Vec3, axis: Vec3, len: f32, r0: f32, r1: f32, bark: [f32; 3], seed: f32, marks: usize) {
+    const SEGS: usize = 5;
+    let rot = Quat::from_rotation_arc(Vec3::Y, axis);
+    let bark_c = rgb(bark);
+    let ring = |k: usize, r: f32, y: f32| {
+        let a = k as f32 / SEGS as f32 * TAU;
+        f.p_v(base + rot * Vec3::new(a.cos() * r, y, a.sin() * r))
+    };
+    for k in 0..SEGS {
+        let j = (k + 1) % SEGS;
+        m.quad(ring(j, r0, 0.0), ring(k, r0, 0.0), ring(k, r1, len), ring(j, r1, len), bark_c);
+    }
+    for k in 0..marks {
+        let t = 0.06 + 0.74 * (k as f32 + h01(seed, k as f32 + 0.5) * 0.6) / marks as f32;
+        let a = h01(seed, k as f32 * 3.7) * TAU;
+        let c = base + axis * (len * t);
+        let r = r0 + (r1 - r0) * t + 0.012;
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let tan = axis.cross(out).normalize_or_zero();
+        let w = (0.05 + 0.08 * h01(seed, k as f32 * 1.9)) * (1.0 - t * 0.5);
+        let hh = 0.02 + 0.025 * h01(seed, k as f32 * 2.3);
+        let o = c + out * r;
+        // lean the mark round the trunk a little so it reads from the side as well
+        let col = rgb(shade(DARK, 0.85 + 0.3 * h01(seed, k as f32)));
+        m.quad(f.p_v(o - tan * w - axis * hh), f.p_v(o + tan * w - axis * hh), f.p_v(o + tan * w + axis * hh), f.p_v(o - tan * w + axis * hh), col);
+    }
+}
+
+/// Lumpy ellipsoid for birch twig masses, coloured per facet by its slope: snow lying on the
+/// upward faces, the lilac-grey twig haze on the sides and a darker underside
+fn twig_mass(m: &mut MeshBuilder, f: &Frame, c: Vec3, r: Vec3, twig: [f32; 3], seed: f32) {
+    const RINGS: usize = 4;
+    const SEGS: usize = 5;
+    let spin = h01(seed, 1.0) * TAU;
+    let mut pts = [[Vec3::ZERO; SEGS]; RINGS + 1];
+    for (ri, row) in pts.iter_mut().enumerate() {
+        let phi = ri as f32 / RINGS as f32 * PI;
+        for (si, p) in row.iter_mut().enumerate() {
+            let th = spin + (si as f32 + 0.5 * (ri % 2) as f32) / SEGS as f32 * TAU;
+            // break up the outline a little (poles stay put so the mass closes)
+            let j = if ri == 0 || ri == RINGS { 1.0 } else { 0.86 + 0.26 * h01(seed, (ri * SEGS + si) as f32 * 1.7) };
+            *p = c + Vec3::new(phi.sin() * th.cos() * r.x * j, phi.cos() * r.y, phi.sin() * th.sin() * r.z * j);
+        }
+    }
+    let snow = mix(SNOW, twig, 0.07);
+    let under = shade(twig, 0.8);
+    let mut face = |a: Vec3, b: Vec3, d: Vec3| {
+        let n = (b - a).cross(d - a).normalize_or_zero();
+        let col = if n.y > 0.2 {
+            snow
+        } else if n.y > 0.02 {
+            mix(twig, snow, 0.4)
+        } else if n.y < -0.35 {
+            under
+        } else {
+            twig
+        };
+        m.tri(f.p_v(a), f.p_v(b), f.p_v(d), rgb(col));
+    };
+    for ri in 0..RINGS {
+        for si in 0..SEGS {
+            let t = (si + 1) % SEGS;
+            let (a, b, cc, d) = (pts[ri][si], pts[ri][t], pts[ri + 1][t], pts[ri + 1][si]);
+            if ri != 0 {
+                face(a, b, d);
+            }
+            if ri != RINGS - 1 {
+                face(b, cc, d);
+            }
+        }
+    }
+}
+
+/// Bare birch crown: a narrow oval of twig masses (a lilac-grey haze with snow on top)
+/// overlapping up the top of the trunk, staggered either side of it, plus a few bare branches
+/// reaching out below them
+fn birch_crown(m: &mut MeshBuilder, f: &Frame, base: Vec3, axis: Vec3, len: f32, twig: [f32; 3], bark: [f32; 3], seed: f32, masses: usize, girth: f32) {
+    let spin = h01(seed, 21.0) * TAU;
+    let branch_c = rgb(shade(bark, 0.62));
+    // bare lower branches: thin three-sided spikes angled up and out
+    for k in 0..2 {
+        let ht = 0.42 + 0.12 * k as f32 + 0.04 * h01(seed, k as f32 * 2.9);
+        let a = spin + 1.1 + k as f32 * 2.2;
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let from = base + axis * (len * ht);
+        let to = from + (out * 1.0 + Vec3::Y * 0.9).normalize() * (1.4 + 0.8 * h01(seed, k as f32 * 7.1)) * girth;
+        let d = (to - from).normalize_or_zero();
+        let s1 = d.cross(Vec3::Y).normalize_or(Vec3::X);
+        let s2 = d.cross(s1).normalize_or_zero();
+        let r = 0.05 * girth;
+        let ring = [from + s1 * r, from + (s2 * 0.87 - s1 * 0.5) * r, from + (-s2 * 0.87 - s1 * 0.5) * r];
+        for i in 0..3 {
+            m.tri(f.p_v(ring[i]), f.p_v(ring[(i + 1) % 3]), f.p_v(to), branch_c);
+        }
+    }
+    for k in 0..masses {
+        let t = if masses > 1 { k as f32 / (masses - 1) as f32 } else { 1.0 };
+        let ht = 0.6 + 0.32 * t + 0.03 * (h01(seed, k as f32 * 2.9) - 0.5);
+        let a = spin + k as f32 * 2.6;
+        let out = Vec3::new(a.cos(), 0.0, a.sin());
+        let c = base + axis * (len * ht) + out * (0.45 - 0.25 * t) * girth;
+        let rx = (1.35 - 0.45 * t) * girth * (0.88 + 0.24 * h01(seed, k as f32 * 3.1));
+        let ry = (2.0 - 0.35 * t) * girth;
+        let col = shade(twig, 0.92 + 0.16 * h01(seed, k as f32 * 4.4));
+        twig_mass(m, f, c, Vec3::new(rx, ry, rx * (0.85 + 0.2 * h01(seed, k as f32 * 5.7))), col, seed + k as f32 * 13.0);
+    }
+}
+
+/// Tall winter birch (~17 m at scale 1), see `PropKind::WinterBirch`
+fn winter_birch(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let bark = shade(style.trunk, 0.97 + 0.05 * f.r(1.0));
+    let twig = style.leaves[0];
+    let h = 13.5 + 3.0 * f.r(3.0);
+    let a = f.r(4.0) * TAU;
+    let lean = Vec3::new(a.cos(), 0.0, a.sin()) * (0.3 + 0.6 * f.r(5.0)) * if p.variant % 2 == 0 { 1.0 } else { -1.0 };
+    let twin = p.variant % 4 == 2;
+    let (b0, ax0, l0) = lean_axis(Vec3::new(if twin { -0.25 } else { 0.0 }, -0.4, 0.0), h, lean);
+    birch_trunk(m, f, b0, ax0, l0, 0.23, 0.06, bark, f.seed, 6);
+    let mk = m.mark();
+    birch_crown(m, f, b0, ax0, l0, twig, bark, f.seed, 3, 1.0);
+    if twin {
+        // a second, slimmer stem from the same stool, leaning the other way
+        let (b1, ax1, l1) = lean_axis(Vec3::new(0.25, -0.4, 0.1), h * 0.84, -lean * 1.4 + Vec3::new(0.0, 0.0, 0.5));
+        birch_trunk(m, f, b1, ax1, l1, 0.18, 0.05, bark, f.seed + 3.3, 4);
+        birch_crown(m, f, b1, ax1, l1, twig, bark, f.seed + 3.3, 2, 0.85);
+    }
+    sway_up(m, mk, f.pos.y, h * 0.5 * f.s, h * 0.6 * f.s, 0.35);
+    if p.variant % 4 == 3 {
+        // a red ribbon tied round the trunk at eye height, the bow toward the road (-Z)
+        let y = 1.75;
+        let c = b0 + ax0 * ((y - b0.y) / ax0.y);
+        let r = 0.23 + (0.06 - 0.23) * ((y - b0.y) / l0) + 0.02;
+        let red = rgb(BAUBLE_RED);
+        m.cylinder(f.at(c.x, y, c.z), r, 0.06, 6, red, red);
+        let front = Vec3::new(c.x, y, c.z - r - 0.03);
+        for sx in [-1.0f32, 1.0] {
+            m.blob(f.atr(front.x + sx * 0.11, front.y + 0.02, front.z, Quat::from_rotation_z(sx * 0.35)), Vec3::new(0.11, 0.07, 0.035), 2, 5, red);
+            m.plank(f.p(front.x + sx * 0.02, y - 0.02, front.z), f.p(front.x + sx * 0.09, y - 0.32, front.z - 0.02), 0.06, 0.012, f.base.transform_vector3(Vec3::NEG_Z), rgb(shade(BAUBLE_RED, 0.9)));
+        }
+        m.blob(f.at(front.x, front.y, front.z - 0.01), Vec3::new(0.045, 0.045, 0.035), 2, 5, rgb(shade(BAUBLE_RED, 0.8)));
+    }
+}
+
+/// Small bulb of warm light (fairy lights, lantern flames)
+fn bulb(m: &mut MeshBuilder, f: &Frame, p: Vec3, r: f32, col: [f32; 3]) {
+    m.blob(f.at(p.x, p.y, p.z), Vec3::splat(r), 2, 4, rgb(col));
+}
+
+/// Five-pointed star standing upright in local XY at `c` (faces -Z and +Z)
+fn star(m: &mut MeshBuilder, f: &Frame, c: Vec3, r: f32, col: [f32; 3]) {
+    let pt = |k: usize| {
+        let a = FRAC_PI_2 + k as f32 * PI / 5.0;
+        let rr = if k % 2 == 0 { r } else { r * 0.45 };
+        Vec3::new(c.x + a.cos() * rr, c.y + a.sin() * rr, c.z)
+    };
+    let front = Vec3::new(c.x, c.y, c.z - 0.04);
+    let back = Vec3::new(c.x, c.y, c.z + 0.04);
+    for k in 0..10 {
+        let (a, b) = (pt(k), pt((k + 1) % 10));
+        m.tri(f.p_v(front), f.p_v(b), f.p_v(a), rgb(col));
+        m.tri(f.p_v(back), f.p_v(a), f.p_v(b), rgb(shade(col, 0.85)));
+    }
+}
+
+/// A wrapped present: a box with a ribbon cross and a little bow on top
+fn present(m: &mut MeshBuilder, f: &Frame, c: Vec3, half: Vec3, yaw: f32, paper: [f32; 3], ribbon: [f32; 3]) {
+    let r = Quat::from_rotation_y(yaw);
+    m.cube(f.atr(c.x, c.y + half.y, c.z, r), half, rgb(paper));
+    m.cube(f.atr(c.x, c.y + half.y, c.z, r), Vec3::new(half.x + 0.01, half.y + 0.01, 0.025), rgb(ribbon));
+    m.cube(f.atr(c.x, c.y + half.y, c.z, r), Vec3::new(0.025, half.y + 0.01, half.z + 0.01), rgb(ribbon));
+    m.blob(f.at(c.x, c.y + half.y * 2.0 + 0.03, c.z), Vec3::new(0.07, 0.04, 0.07), 2, 5, rgb(ribbon));
+}
+
+/// Decorated young spruce (~4.5 m at scale 1), see `PropKind::ChristmasTree`
+fn christmas_tree(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
+    let trunk = rgb(shade([0.46, 0.32, 0.24], 0.9));
+    m.frustum(f.at(0.0, 0.25, 0.0), 0.14, 0.11, 0.35, 5, trunk, trunk);
+    let green = shade(style.leaves[1], 0.95 + 0.1 * f.r(2.0));
+    let tiers = [(0.95f32, 1.35f32, 0.75f32), (1.8, 1.1, 0.7), (2.6, 0.84, 0.62), (3.3, 0.58, 0.55), (3.9, 0.34, 0.45)];
+    let spin = f.r(6.0) * TAU;
+    let mk = m.mark();
+    for (i, &(y, r, hh)) in tiers.iter().enumerate() {
+        let col = shade(green, 0.9 + i as f32 * 0.05);
+        m.frustum(f.atr(0.0, y, 0.0, Quat::from_rotation_y(spin + i as f32 * 0.6)), r, 0.0, hh, 7, rgb(col), rgb(shade(col, 0.6)));
+        // a light dusting of snow on each tier (the decorations still show)
+        m.frustum(f.atr(0.0, y + hh * 0.55, 0.0, Quat::from_rotation_y(spin + i as f32 * 0.6 + 0.3)), r * 0.42, 0.0, hh * 0.42, 7, rgb(SNOW), rgb(SNOW));
+    }
+    sway_up(m, mk, f.pos.y, 1.0 * f.s, 3.5 * f.s, 0.12);
+    // cone radius at height y (outer skin of the tiers)
+    let skin = |y: f32| -> f32 {
+        let mut best = 0.0f32;
+        for &(ty, r, hh) in &tiers {
+            let t = (y - (ty - hh)) / (2.0 * hh);
+            if (0.0..=1.0).contains(&t) {
+                best = best.max(r * (1.0 - t));
+            }
+        }
+        best
+    };
+    // a string of warm fairy lights spiralling down the tree
+    let n = 30;
+    for k in 0..n {
+        let t = (k as f32 + 0.5) / n as f32;
+        let y = 4.1 - t * 3.6;
+        let a = spin + t * 4.2 * TAU;
+        let r = skin(y) * 0.92 + 0.04;
+        if r < 0.08 {
+            continue;
+        }
+        bulb(m, f, Vec3::new(a.cos() * r, y, a.sin() * r), 0.045, if k % 7 == 3 { GOLD } else { FAIRY });
+    }
+    // red and gold baubles hanging from the tier rims
+    for k in 0..12 {
+        let t = (k as f32 + 0.5) / 12.0;
+        let (ty, r, hh) = tiers[(t * 3.99) as usize];
+        let y = ty - hh + 0.12 + 0.1 * f.r(k as f32 + 30.0);
+        let a = spin + k as f32 * 2.399 + 0.4;
+        let rr = r * 0.88;
+        let col = if k % 3 == 1 { GOLD } else { BAUBLE_RED };
+        m.blob(f.at(a.cos() * rr, y - 0.08, a.sin() * rr), Vec3::splat(0.1 + 0.03 * f.r(k as f32)), 2, 6, rgb(col));
+    }
+    star(m, f, Vec3::new(0.0, 4.55, 0.0), 0.3, GOLD);
+    if p.variant % 2 == 1 {
+        // presents at its foot, toward the road
+        let papers = [[0.80, 0.16, 0.18], [0.96, 0.93, 0.84], [0.22, 0.46, 0.34], [0.86, 0.70, 0.30]];
+        let ribbons = [GOLD, BAUBLE_RED, GOLD, [0.96, 0.93, 0.84]];
+        let spots = [(-0.55f32, -0.95f32, 0.22f32), (0.35, -1.05, 0.17), (0.95, -0.55, 0.2), (-1.0, -0.25, 0.15)];
+        for (k, &(x, z, s)) in spots.iter().enumerate() {
+            let pi = (k + (f.seed * 3.0) as usize) % 4;
+            present(m, f, Vec3::new(x, 0.0, z), Vec3::new(s * 1.2, s, s), f.r(k as f32 + 40.0) * 0.8, papers[pi], ribbons[pi]);
+        }
+    }
+}
+
+/// Lantern on a little wooden post, see `PropKind::Lantern`
+fn lantern(m: &mut MeshBuilder, f: &Frame, _p: &Prop) {
+    let wood = rgb(shade(WOOD_D, 0.95));
+    m.cube(f.at(0.0, 0.7, 0.0), Vec3::new(0.06, 0.7, 0.06), wood);
+    // the arm reaching toward the road, the lantern hanging from it
+    m.cube(f.at(0.0, 1.38, -0.2), Vec3::new(0.035, 0.035, 0.24), wood);
+    m.cube(f.at(0.0, 1.43, 0.0), Vec3::new(0.08, 0.03, 0.08), rgb(SNOW));
+    let iron = rgb([0.16, 0.15, 0.17]);
+    let (lx, lz) = (0.0, -0.38);
+    m.beam(f.p(lx, 1.36, lz), f.p(lx, 1.27, lz), 0.015, iron);
+    m.cube(f.at(lx, 1.06, lz), Vec3::new(0.1, 0.012, 0.1), iron);
+    m.cube(f.at(lx, 1.13, lz), Vec3::new(0.075, 0.07, 0.075), rgb(FAIRY));
+    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        m.cube(f.at(lx + sx * 0.085, 1.13, lz + sz * 0.085), Vec3::new(0.012, 0.075, 0.012), iron);
+    }
+    m.frustum(f.atr(lx, 1.25, lz, Quat::from_rotation_y(PI * 0.25)), 0.13, 0.02, 0.05, 4, iron, iron);
+    m.frustum(f.atr(lx, 1.29, lz, Quat::from_rotation_y(PI * 0.25)), 0.08, 0.0, 0.03, 4, rgb(SNOW), rgb(SNOW));
+    // a sprig of spruce and a red bow on the post
+    let mk = m.mark();
+    for (x, y, rx) in [(-0.09f32, 1.02f32, 0.14f32), (0.07, 0.96, 0.12)] {
+        m.blob(f.at(x, y, -0.07), Vec3::new(rx, 0.06, 0.07), 2, 5, rgb(SPRUCE_GREEN));
+    }
+    m.sway_since(mk, |_| 0.1);
+    let red = rgb(BAUBLE_RED);
+    for sx in [-1.0f32, 1.0] {
+        m.blob(f.atr(sx * 0.06, 1.04, -0.1, Quat::from_rotation_z(sx * 0.3)), Vec3::new(0.06, 0.04, 0.02), 2, 5, red);
+        m.plank(f.p(sx * 0.01, 1.02, -0.1), f.p(sx * 0.05, 0.86, -0.11), 0.035, 0.01, f.base.transform_vector3(Vec3::NEG_Z), red);
+    }
+}
+
+/// Red wooden sleigh, see `PropKind::Sleigh`
+fn sleigh(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    let red = [0.70, 0.14, 0.14];
+    let iron = rgb([0.22, 0.21, 0.24]);
+    for sz in [-0.45f32, 0.45] {
+        // runners with a curl at the front (+X)
+        m.beam(f.p(-1.1, 0.05, sz), f.p(0.9, 0.05, sz), 0.06, iron);
+        m.beam(f.p(0.9, 0.05, sz), f.p(1.25, 0.3, sz), 0.06, iron);
+        m.beam(f.p(1.25, 0.3, sz), f.p(1.15, 0.55, sz), 0.06, iron);
+        for x in [-0.8f32, 0.0, 0.7] {
+            m.beam(f.p(x, 0.05, sz), f.p(x, 0.32, sz), 0.05, iron);
+        }
+    }
+    m.cube(f.at(-0.1, 0.45, 0.0), Vec3::new(0.95, 0.14, 0.52), rgb(red));
+    // sides, a high curved back and the dashboard
+    m.cube(f.at(-0.1, 0.72, 0.5), Vec3::new(0.95, 0.16, 0.03), rgb(red));
+    m.cube(f.at(-0.1, 0.72, -0.5), Vec3::new(0.95, 0.16, 0.03), rgb(red));
+    m.box_tapered(f.at(-1.0, 0.85, 0.0), Vec3::new(0.07, 0.3, 0.52), 0.85, rgb(shade(red, 0.9)));
+    m.box_tapered(f.at(0.82, 0.68, 0.0), Vec3::new(0.05, 0.15, 0.52), 0.8, rgb(shade(red, 0.9)));
+    for sz in [-0.53f32, 0.53] {
+        m.cube(f.at(-0.1, 0.89, sz), Vec3::new(0.97, 0.025, 0.035), rgb(GOLD));
+    }
+    // seat with a cream blanket
+    m.cube(f.at(-0.25, 0.68, 0.0), Vec3::new(0.3, 0.1, 0.46), rgb(shade(red, 0.75)));
+    m.cube(f.at(-0.25, 0.8, 0.0), Vec3::new(0.32, 0.03, 0.47), rgb(CREAM));
+    if p.variant % 2 == 1 {
+        let papers = [[0.96, 0.93, 0.84], [0.22, 0.46, 0.34], [0.86, 0.70, 0.30], [0.80, 0.16, 0.18]];
+        let ribbons = [BAUBLE_RED, GOLD, BAUBLE_RED, GOLD];
+        let spots = [(-0.75f32, 0.6f32, -0.2f32, 0.17f32), (-0.7, 0.6, 0.22, 0.14), (-0.75, 0.94, 0.0, 0.12), (0.35, 0.6, 0.1, 0.15)];
+        for (k, &(x, y, z, s)) in spots.iter().enumerate() {
+            present(m, f, Vec3::new(x, y, z), Vec3::new(s, s, s * 1.15), f.r(k as f32 + 50.0) * 0.6, papers[k], ribbons[k]);
+        }
+    }
+    // snow settled on the back and the runners' curls
+    m.blob(f.at(-1.0, 1.17, 0.0), Vec3::new(0.1, 0.05, 0.5), 2, 5, rgb(SNOW));
+}
+
+/// Festive trims on a log cabin in the birch forest: a wreath on the door and a string of
+/// warm lights along the front eave
+fn cabin_festive(m: &mut MeshBuilder, f: &Frame, hx: f32, hz: f32, h: f32) {
+    // wreath: a ring of spruce sprigs with a red bow at the bottom
+    let (wy, wz, wr) = (1.45, -hz - 0.25, 0.26);
+    for k in 0..9 {
+        let a = k as f32 / 9.0 * TAU;
+        m.blob(f.at(a.cos() * wr, wy + a.sin() * wr, wz), Vec3::new(0.1, 0.1, 0.06), 2, 4, rgb(shade(SPRUCE_GREEN, 0.9 + 0.2 * (k % 2) as f32)));
+    }
+    for k in 0..3 {
+        let a = k as f32 / 3.0 * TAU + 0.5;
+        m.blob(f.at(a.cos() * wr, wy + a.sin() * wr, wz - 0.05), Vec3::splat(0.04), 2, 4, rgb(BAUBLE_RED));
+    }
+    for sx in [-1.0f32, 1.0] {
+        m.blob(f.atr(sx * 0.07, wy - wr, wz - 0.06, Quat::from_rotation_z(sx * 0.3)), Vec3::new(0.08, 0.05, 0.025), 2, 5, rgb(BAUBLE_RED));
+    }
+    // fairy lights sagging between the rafters along the front eave
+    let (x0, x1) = (-hx - 0.4, hx + 0.4);
+    let (ey, ez) = (h - 0.32, -hz - 0.42);
+    let spans = 5;
+    let wire = rgb([0.12, 0.14, 0.12]);
+    for s in 0..spans {
+        let xa = x0 + (x1 - x0) * s as f32 / spans as f32;
+        let xb = x0 + (x1 - x0) * (s + 1) as f32 / spans as f32;
+        let mid = Vec3::new((xa + xb) * 0.5, ey - 0.16, ez);
+        m.beam(f.p(xa, ey, ez), f.p_v(mid), 0.015, wire);
+        m.beam(f.p_v(mid), f.p(xb, ey, ez), 0.015, wire);
+        for k in 0..3 {
+            let t = (k as f32 + 0.5) / 3.0;
+            let x = xa + (xb - xa) * t;
+            let sag = 0.16 * (1.0 - (2.0 * t - 1.0).powi(2));
+            bulb(m, f, Vec3::new(x, ey - sag - 0.05, ez), 0.05, if (s + k) % 4 == 0 { GOLD } else { FAIRY });
+        }
+    }
 }

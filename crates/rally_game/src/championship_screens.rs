@@ -149,7 +149,7 @@ fn biome_tint(b: Biome) -> Color {
         Biome::Autumn | Biome::CottonSavanna => PEACH,
         Biome::Coast | Biome::Taiga | Biome::Croatia => SKY,
         Biome::Desert | Biome::Poland => BUTTER,
-        Biome::Snow => LAVENDER,
+        Biome::Snow | Biome::BirchForest => LAVENDER,
     }
 }
 

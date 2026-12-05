@@ -337,6 +337,7 @@ fn rally_name(b: Biome) -> &'static str {
         Biome::RiceTerraces => "Terraces Rally",
         Biome::CottonSavanna => "Savanna Safari",
         Biome::Croatia => "Rally Croatia",
+        Biome::BirchForest => "Winter Birch Rally",
     }
 }
 
@@ -354,6 +355,7 @@ fn stage_names(b: Biome) -> &'static [&'static str] {
         Biome::RiceTerraces => &["Stairway Climb", "Paddy Rim", "Cloud Terraces", "Hut Ridge", "Waterfall Pass", "Mist Valley"],
         Biome::CottonSavanna => &["Baobab Road", "Red Dust", "Cotton Fields", "Zebu Crossing", "Granite Domes", "Harmattan Run"],
         Biome::Croatia => &["Ucka Climb", "Kastav Bends", "Vrbnik Coast", "Platak", "Opatija Riviera", "Senj Gate", "Lighthouse Point"],
+        Biome::BirchForest => &["Silver Birches", "Snowdrift Lane", "Lantern Road", "Mistletoe Bends", "Hollyberry Run", "Star of the North", "Sleigh Bell Hill"],
     }
 }
 
@@ -362,6 +364,7 @@ fn weather_for(b: Biome, rng: &mut Rng) -> WeatherPreset {
     use WeatherPreset::*;
     let pool: &[WeatherPreset] = match b {
         Biome::Snow | Biome::Taiga => &[Clear, Overcast, Snowfall, Snowfall, Fog, BlackIce],
+        Biome::BirchForest => &[Clear, Overcast, Snowfall, Snowfall, Fog],
         Biome::Desert | Biome::CottonSavanna => &[Clear, Clear, Overcast, Fog],
         Biome::Philippines | Biome::RiceTerraces => &[Clear, Overcast, Drizzle, Rain, Rain, Fog],
         Biome::Croatia => &[Clear, Clear, Overcast, Drizzle],

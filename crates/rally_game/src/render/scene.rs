@@ -83,6 +83,8 @@ pub fn grade_for(biome: Biome) -> Grade {
         Biome::CottonSavanna => Grade { lift: [0.98, 0.96, 1.03], gain: [1.06, 1.0, 0.92], saturation: 1.03, warmth: 0.75, threshold: 0.9, knee: 0.45, softness: 0.12, ..d },
         // Adriatic summer: crisp, clear light, a deep blue sea, warm white stone
         Biome::Croatia => Grade { lift: [0.95, 0.97, 1.05], gain: [1.05, 1.02, 0.95], saturation: 1.1, contrast: 1.04, warmth: 0.3, ..d },
+        // a soft white winter afternoon: warm light on the snow, lilac shade, a gentle glow
+        Biome::BirchForest => Grade { lift: [0.96, 0.96, 1.05], gain: [1.05, 1.0, 0.96], saturation: 1.05, contrast: 1.04, warmth: 0.55, threshold: 0.93, knee: 0.4, softness: 0.2, ..d },
     }
 }
 
@@ -159,7 +161,7 @@ pub fn look_for(track: &Track, tod: TimeOfDay) -> BiomeStyle {
         let snow = track.biome.is_snowy();
         // snow and sand reflect the moon: those nights are brighter
         let bright = match track.biome {
-            Biome::Snow | Biome::Taiga => 1.6,
+            Biome::Snow | Biome::Taiga | Biome::BirchForest => 1.6,
             Biome::Desert => 1.25,
             _ => 1.0,
         };
@@ -209,6 +211,8 @@ impl<'a> GroundPainter<'a> {
                 PropKind::Olive => (0.8, 2.6),
                 PropKind::Cypress => (0.6, 1.1),
                 PropKind::Baobab => (0.8, 4.5),
+                // bare birch crowns: only a little blue shade on the snow
+                PropKind::WinterBirch => (0.45, 2.6),
                 _ => continue,
             };
             let r = r * p.scale;
@@ -344,6 +348,16 @@ impl<'a> GroundPainter<'a> {
                 col = mix(col, [1.0, 0.99, 0.98], meadow * 0.25);
                 col = mix(col, [0.66, 0.70, 0.74], (canopy * 0.3).min(0.35));
             }
+            Biome::BirchForest => {
+                // the drift: lilac-blue in the hollows between its waves, sparkling white on
+                // the crests, cool blue shade under the birches and on the plough's cut
+                let hollow = smoothstep(0.55, 0.25, v);
+                col = mix(col, [0.80, 0.83, 0.97], hollow * 0.4);
+                col = mix(col, [1.0, 1.0, 1.0], meadow * 0.3);
+                col = mix(col, [0.82, 0.85, 0.96], (canopy * 0.35).min(0.3));
+                let cut = smoothstep(0.985, 0.9, ny);
+                col = mix(col, [0.78, 0.83, 0.97], cut * 0.55);
+            }
             Biome::Forest => {
                 col = mix(col, [0.46, 0.58, 0.28], meadow * 0.3);
                 col = mix(col, shade(st.shoulder, 1.05), dirt * 0.2);
@@ -374,7 +388,12 @@ impl<'a> GroundPainter<'a> {
         }
         let steep = ((0.86 - ny) / 0.16).clamp(0.0, 1.0);
         // rice terraces: the steep steps are grassy walls, the rock only peeks through
-        let rock = if biome == Biome::RiceTerraces { 0.22 } else { 1.0 };
+        let rock = match biome {
+            Biome::RiceTerraces => 0.22,
+            // under a metre of snow even the steep bits stay white
+            Biome::BirchForest => 0.15,
+            _ => 1.0,
+        };
         col = mix(col, st.cliff, steep * rock);
         if biome == Biome::Croatia && steep > 0.0 {
             // limestone cliffs: pale bedding layers, with dark scrub clinging to the ledges
@@ -692,6 +711,12 @@ pub fn road_look(surface: Surface, st: &BiomeStyle) -> RoadLook {
         if surface == Surface::Snow {
             look.rut = mix(st.road, [0.70, 0.78, 0.93], 0.6);
         }
+        if st.name == "Snowy Birch Forest" {
+            // fresh snow on the road, tyre tracks pressed into it a little bluer and smoother,
+            // loose snow drifting in from the edges
+            look.rut = mix(st.road, [0.70, 0.77, 0.92], 0.55);
+            look.drifts = 0.75;
+        }
         if st.name == "Snowy Taiga" {
             // sand-gritted packed snow with polished blue-ice ruts: reads clearly against
             // the fresh snow on the banks
@@ -854,6 +879,7 @@ pub fn road_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
     };
     // vertex colour with gloss in alpha (255 = matte); see DrawParams::vertex_gloss
     let enc = |(c, g): ([f32; 3], f32)| rgba(c, 1.0 - g.clamp(0.0, 1.0) * 0.8);
+    let mut bank_hint = None;
     for i in 0..n {
         if i % 16 == 0 {
             m.begin_chunk();
@@ -924,6 +950,9 @@ pub fn road_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                 tri_up(&mut m, [(p[0], c[0]), (p[2], c[2]), (p[3], c[3])]);
             }
         }
+        if track.biome == Biome::BirchForest && !circuit {
+            snow_banks(&mut m, track, painter, i, ib, &mut bank_hint);
+        }
         // dashed centre line (tarmac), fading with the look
         let dash = if circuit { 0.0 } else { la.dash.min(lb.dash) };
         if dash > 0.05 && (i / 3) % 2 == 0 {
@@ -960,6 +989,61 @@ pub fn road_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
         circuit_dressing(&mut m, track);
     }
     m
+}
+
+/// Snowy Birch Forest: the plough's cut into the drift along both road edges, between samples
+/// `i` and `ib`. The terrain grid (2.5 m) can only hold the drift as a soft ramp; this ribbon
+/// draws the same drift (`snowdrift_shaped`) climbing crisply from the verge, then blends back
+/// onto the terrain. Where another stretch of road is nearer (hairpins) it stays flat.
+fn snow_banks(m: &mut MeshBuilder, track: &Track, painter: &GroundPainter, i: usize, ib: usize, hint: &mut Option<usize>) {
+    const RINGS: [f32; 9] = [0.0, 0.18, 0.4, 0.66, 0.95, 1.35, 1.9, 2.7, 3.6];
+    let hf = &track.terrain;
+    let seed = track.noise_seed();
+    let n = track.samples.len();
+    let flat_right = |k: usize| {
+        let s = &track.samples[k % n];
+        Vec3::new(s.right.x, 0.0, s.right.z).normalize()
+    };
+    for side in [-1.0f32, 1.0] {
+        // (position, colour) per ring at both samples
+        let mut rows: [[(Vec3, [u8; 4], bool); 9]; 2] = [[(Vec3::ZERO, [0; 4], true); 9]; 2];
+        for (row, &k) in [i, ib].iter().enumerate() {
+            let s = &track.samples[k];
+            let fr = flat_right(k);
+            let edge = s.half_width + SHOULDER;
+            // banked road surface height at the verge
+            let road_y = s.pos.y + s.right.y * edge * side;
+            for (r, &d) in RINGS.iter().enumerate() {
+                let p = s.pos + fr * side * (edge + d);
+                let ground = hf.height(p.x, p.z);
+                // distance beyond the nearest road edge (another stretch may be closer)
+                let q = track.query(Vec3::new(p.x, ground, p.z), *hint);
+                *hint = Some(q.index);
+                let d_eff = (q.dist - track.samples[q.index].half_width - SHOULDER).min(d);
+                let ours = d_eff > d * 0.6 - 0.05;
+                let y = if r == 0 {
+                    ground + 0.035
+                } else if r == RINGS.len() - 1 || !ours {
+                    ground + 0.03
+                } else {
+                    (road_y + rally_core::track::snowdrift_shaped(seed, p.x, p.z, d_eff, 0.85)).max(ground + 0.03)
+                };
+                let g = painter.color(p.x, y, p.z, 1.0, false);
+                // the cut face in cool lilac-blue shade, fresh white on top
+                let face = smoothstep(0.0, 0.25, d) * (1.0 - smoothstep(0.6, 1.4, d));
+                let c = mix(g, [0.80, 0.84, 0.97], face * 0.45);
+                rows[row][r] = (Vec3::new(p.x, y, p.z), rgb(c), ours);
+            }
+        }
+        for r in 0..RINGS.len() - 1 {
+            let (a0, a1, b0, b1) = (rows[0][r], rows[0][r + 1], rows[1][r], rows[1][r + 1]);
+            if !(a0.2 && a1.2 && b0.2 && b1.2) {
+                continue;
+            }
+            tri_up(m, [(a0.0, a0.1), (a1.0, a1.1), (b1.0, b1.1)]);
+            tri_up(m, [(a0.0, a0.1), (b1.0, b1.1), (b0.0, b0.1)]);
+        }
+    }
 }
 
 /// Sample indices that get a chequered line + arch: the start/finish line on loops, the start
@@ -1329,7 +1413,7 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
         let along = Vec3::new(smp.tangent.x, 0.0, smp.tangent.z).normalize();
         for side in [-1.0f32, 1.0] {
             let count = match biome {
-                Biome::Snow | Biome::Taiga => 5,
+                Biome::Snow | Biome::Taiga | Biome::BirchForest => 5,
                 Biome::Desert => 6,
                 _ => 12,
             };
@@ -1414,6 +1498,19 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
                             d.m.blob(Mat4::from_translation(p), Vec3::new(s * 1.4, s * 0.55, s), 2, 6, rgb([0.95, 0.97, 1.0]));
                         } else {
                             d.tuft(p, rng.range(0.25, 0.45), rng.range_i(3, 6) as usize, [0.35, 0.42, 0.36], [0.62, 0.70, 0.58]);
+                        }
+                    }
+                    Biome::BirchForest => {
+                        if r < 0.3 {
+                            // little lumps of snow
+                            let s = rng.range(0.15, 0.35);
+                            d.m.blob(Mat4::from_translation(p), Vec3::new(s * 1.4, s * 0.55, s), 2, 6, rgb([0.96, 0.97, 1.0]));
+                        } else if r < 0.4 {
+                            // a birch twig fallen on the snow
+                            d.pebble(p, rng.range(0.1, 0.2), shade([0.40, 0.30, 0.28], rng.range(0.9, 1.15)));
+                        } else {
+                            // dry grass and seed heads sticking out of the drift
+                            d.tuft(p, rng.range(0.25, 0.5), rng.range_i(3, 6) as usize, [0.52, 0.42, 0.30], [0.80, 0.68, 0.46]);
                         }
                     }
                     Biome::Forest => {
@@ -1608,6 +1705,8 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
         Biome::Snow => [0.80, 0.84, 0.95],
         // far forested ridges fading to violet in the haze
         Biome::Taiga => [0.42, 0.46, 0.60],
+        // far birch woods: a pinkish-grey haze of bare twigs over white
+        Biome::BirchForest => [0.66, 0.62, 0.70],
         Biome::Desert => mix(st.cliff, [0.9, 0.6, 0.5], 0.3),
         // granite domes, dusty mauve in the haze
         Biome::CottonSavanna => [0.66, 0.56, 0.54],
@@ -1681,6 +1780,9 @@ fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
             // taiga: dark spruce-covered hills dusted with snow, all the way to the horizon
             (1, Biome::Taiga) => mix(far_c, st.leaves[0], 0.4),
             (_, Biome::Taiga) if li > 1 => mix(st.leaves[0], st.ground_a, 0.25),
+            // birch woods to the horizon: mauve twig haze over the snow
+            (1, Biome::BirchForest) => mix(far_c, st.leaves[0], 0.3),
+            (_, Biome::BirchForest) if li > 1 => mix(st.leaves[0], st.ground_a, 0.45),
             (0, _) => far_c,
             (1, _) => mix(far_c, st.ground_a, 0.45),
             _ => mix(st.ground_a, st.leaves[0], 0.35),
@@ -1896,7 +1998,7 @@ impl Scene {
         let water = track.water_level.map(|w| gpu.upload(&water_mesh(track, w)));
         let apron = if track.water_level.is_none() { Some(gpu.upload(&apron_mesh(track))) } else { None };
         let water_shallow = match track.biome {
-            Biome::Snow | Biome::Taiga => [0.62, 0.86, 0.92],
+            Biome::Snow | Biome::Taiga | Biome::BirchForest => [0.62, 0.86, 0.92],
             Biome::Autumn => [0.48, 0.72, 0.68],
             // the famously clear Adriatic: turquoise over the white pebbles
             Biome::Croatia => [0.36, 0.86, 0.86],

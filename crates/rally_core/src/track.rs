@@ -334,6 +334,20 @@ pub enum PropKind {
     Sailboat,
     /// Rows of lavender in bloom (~6 x 4 m * scale, rows along local X)
     Lavender,
+    // --- Snowy Birch Forest
+    /// Tall winter birch (~17 m at scale 1): a slender white trunk with dark marks, bare
+    /// purple-brown twigs high up, snow lying on the branches. Variants 0 / 1 lean either
+    /// way, 2 is a twin-trunked clump, 3 has a red ribbon bow tied round the trunk (on the
+    /// -Z side, which faces the road)
+    WinterBirch,
+    /// Decorated young spruce (~4.5 m at scale 1): warm fairy lights, red and gold baubles,
+    /// a gold star on top. Variant 1 has wrapped presents at its foot (on the -Z side)
+    ChristmasTree,
+    /// A lantern with a candle hanging from a little wooden post, a sprig of spruce and a red
+    /// bow on the post
+    Lantern,
+    /// Red wooden sleigh; variant 1 is loaded with presents. Runners along local X
+    Sleigh,
 }
 
 /// Lamp head position on a `PropKind::LampPost` in prop-local metres (before scale)
@@ -360,6 +374,7 @@ impl PropKind {
             PropKind::Cow | PropKind::Deer | PropKind::Snowman => 1.6 * scale,
             PropKind::Camper | PropKind::HayWagon | PropKind::Boat => 2.4 * scale,
             PropKind::StoneWall => 1.0 * scale,
+            PropKind::Sleigh => 1.2 * scale,
             _ => 6.0 * scale.max(1.0),
         }
     }
@@ -600,6 +615,12 @@ fn natural_height(style: &BiomeStyle, biome: Biome, seed: u32, x: f32, z: f32) -
             let dome = smoothstep(0.36, 0.72, noise::fbm(x * f * 1.3, z * f * 1.3, 2, seed + 89));
             base * 0.5 + swell + dome * dome * style.hill_amp * 1.8 + detail * 0.5
         }
+        Biome::BirchForest => {
+            // gentle lowland woods: long soft swells, the odd hollow (the drift on top of it
+            // all is added once the road is known: `snowdrift`)
+            let swell = noise::fbm(x * f * 0.5, z * f * 0.5, 2, seed + 107) * style.hill_amp * 0.7;
+            base * 0.6 + swell + detail * 0.5
+        }
         Biome::Croatia => {
             // karst: rough limestone hills, sharp ridges and rocky knolls (the coast itself,
             // hills falling to the sea, comes from `coast::CoastField` once the road is known)
@@ -666,6 +687,27 @@ fn snowbank(seed: u32, x: f32, z: f32, d: f32) -> f32 {
     let n = noise::fbm(x * 0.035, z * 0.035, 2, seed ^ 0x5b0a) * 0.5 + 0.5;
     let gap = smoothstep(0.18, 0.3, n);
     bell * (0.5 + 0.6 * n) * gap
+}
+
+/// Snowy Birch Forest: the drift that buries the land beyond the road. `d` is the distance
+/// beyond the paved verge (`half_width + SHOULDER`; `f32::MAX` far from any road). The road
+/// is cut into it: the snow climbs from the verge over ~2 m to 0.8-1 m deep, a little higher
+/// on the plough's lip, then lies in soft wind-shaped waves over the whole forest floor.
+pub fn snowdrift(seed: u32, x: f32, z: f32, d: f32) -> f32 {
+    snowdrift_shaped(seed, x, z, d, 2.2)
+}
+
+/// `snowdrift` with the climb from the verge spread over `rise` metres (the renderer draws
+/// the plough's cut crisper than the 2.5 m terrain grid can hold)
+pub fn snowdrift_shaped(seed: u32, x: f32, z: f32, d: f32, rise: f32) -> f32 {
+    if d <= 0.0 {
+        return 0.0;
+    }
+    let rise = smoothstep(0.0, rise, d);
+    let depth = 0.8 + 0.2 * (noise::fbm(x * 0.045, z * 0.045, 2, seed ^ 0xb12c) * 0.5 + 0.5).clamp(0.0, 1.0);
+    let waves = noise::fbm(x * 0.16, z * 0.16, 2, seed ^ 0xd21f) * 0.08;
+    let lip = smoothstep(0.6, 2.2, d) * (1.0 - smoothstep(2.2, 5.5, d)) * 0.12;
+    rise * (depth + waves + lip)
 }
 
 impl Track {
@@ -821,6 +863,8 @@ impl Track {
                     }
                 });
                 let mut h = nat;
+                // birch forest: the drift lies everywhere the road isn't
+                let mut drift_d = f32::MAX;
                 if !candidates.is_empty() {
                     // keep the closest sample per track section
                     candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
@@ -859,6 +903,10 @@ impl Track {
                     if biome == Biome::Taiga && exact.is_none() {
                         h += snowbank(noise_seed, x, z, beyond);
                     }
+                    drift_d = if exact.is_some() { 0.0 } else { beyond };
+                }
+                if biome == Biome::BirchForest {
+                    h += snowdrift(noise_seed, x, z, drift_d);
                 }
                 let id = hf.idx(ix, iz);
                 hf.heights[id] = h;
@@ -906,6 +954,11 @@ impl Track {
         (track.conditions, track.weather_events) = build_conditions(params, biome, &heights, 0.0, length, true);
         track.place_props(&mut rng, noise_seed);
         Some(track)
+    }
+
+    /// Seed of the track's terrain noise (shared by the generators and `snowdrift`)
+    pub fn noise_seed(&self) -> u32 {
+        (self.params.seed as u32).wrapping_mul(2654435761)
     }
 
     /// Rebuild the prop lookup after `props` changed (event set pieces)
@@ -1013,14 +1066,14 @@ impl Track {
         let off = self.style.offroad_surface;
         let e2 = ss(hw + SHOULDER - 0.4, hw + SHOULDER + 0.4, q.dist);
         if e2 >= 1.0 {
-            return GroundInfo { primary: off, secondary: off, blend: 0.0, props: off.props(), query: q, zone: GroundZone::Offroad, beyond_limits: false };
+            return GroundInfo { primary: off, secondary: off, blend: 0.0, props: self.offroad_props(), query: q, zone: GroundZone::Offroad, beyond_limits: false };
         }
         let m = self.surface_map.mix_at(q.s, q.lateral.clamp(-(hw + SHOULDER), hw + SHOULDER));
         let e1 = ss(hw + 0.1, hw + 0.7, q.dist);
         let road = SurfaceProps::lerp(m.a.props(), m.b.props(), m.t);
         let (sa, sb) = (shoulder_of(m.a), shoulder_of(m.b));
         let shoulder = SurfaceProps::lerp(sa.props(), sb.props(), m.t);
-        let mut props = SurfaceProps::lerp(SurfaceProps::lerp(road, shoulder, e1), off.props(), e2);
+        let mut props = SurfaceProps::lerp(SurfaceProps::lerp(road, shoulder, e1), self.offroad_props(), e2);
         if !self.conditions.keys.is_empty() {
             // weather: wet roads lose grip (per surface), puddles in the ruts a bit more
             let mut w = self.conditions.at(q.s);
@@ -1060,6 +1113,17 @@ impl Track {
         let (secondary, w2) = if acc.len() > 1 { acc[1] } else { (primary, 0.0) };
         let zone = if q.dist <= hw + 0.4 { GroundZone::Road } else { GroundZone::Shoulder };
         GroundInfo { primary, secondary, blend: w2 / (w1 + w2).max(1e-6), props, query: q, zone, beyond_limits: false }
+    }
+
+    /// Tyre properties off the road. Snowy Birch Forest: the drift is deep, soft snow that
+    /// drags at the wheels (the road itself is packed)
+    fn offroad_props(&self) -> SurfaceProps {
+        let mut p = self.style.offroad_surface.props();
+        if self.biome == Biome::BirchForest {
+            p.rolling = 0.10;
+            p.grip *= 0.9;
+        }
+        p
     }
 
     /// Interpolated centre-line frame at arc length s: (position, tangent, right, up)
@@ -2089,10 +2153,14 @@ impl Track {
                     // rice terraces: the coarse far terrain is stepped again (else the 10 m
                     // grid would smooth the terraces into plain slopes)
                     hf.heights[id] = if biome == Biome::RiceTerraces { terrace_steps(h0 + (h1 - h0) * fz) } else { h0 + (h1 - h0) * fz };
+                    if biome == Biome::BirchForest {
+                        hf.heights[id] += snowdrift(noise_seed, x, z, f32::MAX);
+                    }
                     continue;
                 }
                 let nat_h = nat(x, z);
                 let mut h = nat_h;
+                let mut drift_d = f32::MAX;
                 if dist < road_zone + 12.0 {
                     let q = Vec2::new(x, z);
                     candidates.clear();
@@ -2135,7 +2203,11 @@ impl Track {
                         if biome == Biome::Taiga && exact.is_none() {
                             h += snowbank(noise_seed, x, z, beyond);
                         }
+                        drift_d = if exact.is_some() { 0.0 } else { beyond };
                     }
+                }
+                if biome == Biome::BirchForest {
+                    h += snowdrift(noise_seed, x, z, drift_d);
                 }
                 hf.heights[id] = h;
             }
@@ -2264,6 +2336,7 @@ impl<'a> PropPlacer<'a> {
         pp.warnings();
         pp.water_crossings();
         pp.set_pieces(rng);
+        pp.festive(rng);
         pp.fences(noise_seed);
         pp.roadside(rng);
         pp.paddies(rng);
@@ -2749,6 +2822,7 @@ impl<'a> PropPlacer<'a> {
             }
         }
         for &c in spots.iter().take(want) {
+            let mut village_tree = false;
             for side in [-1.0f32, 1.0] {
                 for k in -3..=3 {
                     if !rng.chance(0.75) {
@@ -2759,12 +2833,15 @@ impl<'a> PropPlacer<'a> {
                     let tropical = matches!(self.t.biome, Biome::Philippines | Biome::RiceTerraces);
                     let savanna = self.t.biome == Biome::CottonSavanna;
                     let croatia = self.t.biome == Biome::Croatia;
+                    let birch = self.t.biome == Biome::BirchForest;
                     let kind = if tropical {
                         PropKind::BahayKubo
                     } else if savanna {
                         PropKind::RoundHut
                     } else if croatia {
                         PropKind::StoneHouse
+                    } else if birch {
+                        PropKind::SkiCabin
                     } else if rng.chance(0.85) {
                         PropKind::Cottage
                     } else {
@@ -2789,6 +2866,7 @@ impl<'a> PropPlacer<'a> {
                         PropKind::BahayKubo => 3.2,
                         PropKind::RoundHut => 2.8,
                         PropKind::StoneHouse => 3.6,
+                        PropKind::SkiCabin => 3.8,
                         _ => 4.6,
                     };
                     if self.beside_facing(kind, j, lat, rng.range(-2.0, 2.0), r, variant) {
@@ -2817,6 +2895,21 @@ impl<'a> PropPlacer<'a> {
                             if rng.chance(0.4) {
                                 let q = self.beside(j, side * (self.edge(j) + 5.5), rng.range(-5.0, 5.0));
                                 self.push(PropKind::Zebu, q, rng.range(0.0, 6.28), rng.range(0.9, 1.05), 0.0, rng.range_i(0, 3) as u8);
+                            }
+                            continue;
+                        }
+                        if birch {
+                            // a lantern by the gate; one yard in the village has its tree up
+                            let q = self.beside(j, side * (self.edge(j) + 2.2), rng.range(-3.0, 3.0));
+                            if rng.chance(0.5) && self.clearance(q) > 1.5 {
+                                self.push(PropKind::Lantern, q, yaw_facing(-self.flat_toward_road(j, q)), 1.0, 0.0, 0);
+                            }
+                            if !village_tree && rng.chance(0.35) {
+                                let q = self.beside(j, side * (self.edge(j) + 7.0), rng.range(4.0, 6.0) * if rng.chance(0.5) { 1.0 } else { -1.0 });
+                                if self.clearance(q) > 5.0 && !self.blocked(q, 1.0) {
+                                    self.push(PropKind::ChristmasTree, q, yaw_facing(-self.flat_toward_road(j, q)), rng.range(0.85, 1.05), 0.6, rng.chance(0.6) as u8);
+                                    village_tree = true;
+                                }
                             }
                             continue;
                         }
@@ -2943,6 +3036,11 @@ impl<'a> PropPlacer<'a> {
 
     fn flat_right(s: &TrackSample) -> Vec3 {
         Vec3::new(s.right.x, 0.0, s.right.z).normalize()
+    }
+
+    /// Unit XZ direction from `p` toward the centre line at sample i
+    fn flat_toward_road(&self, i: isize, p: Vec3) -> Vec3 {
+        ((self.smp(i).pos - p) * Vec3::new(1.0, 0.0, 1.0)).normalize_or_zero()
     }
 
     /// Distance from p to the road edge (shoulder included) of the nearest track section.
@@ -3108,7 +3206,7 @@ impl<'a> PropPlacer<'a> {
                 let e = self.edge(i);
                 self.tape_line(i - 12, i + 12, outside * (e + 3.2));
             }
-            if matches!(self.t.biome, Biome::Forest | Biome::Taiga) && c > 1.0 / 42.0 {
+            if matches!(self.t.biome, Biome::Forest | Biome::Taiga | Biome::BirchForest) && c > 1.0 / 42.0 {
                 // banners on the outside of the bend, like a real event
                 let e = self.edge(i);
                 {
@@ -3133,14 +3231,14 @@ impl<'a> PropPlacer<'a> {
                 let edge = sj.half_width + SHOULDER;
                 let cnt = rng.range_i(4, 9);
                 self.crowd(rng, j, outside, 5.0, cnt, 1.4);
-                if self.t.biome == Biome::Taiga {
+                if matches!(self.t.biome, Biome::Taiga | Biome::BirchForest) {
                     // fans up on the snowbank around a campfire: the bank is the barrier
                     let p = self.beside(j, outside * (edge + 7.5), rng.range(-2.0, 2.0));
                     if self.clearance(p) > 5.0 && !self.under_water(p.y, 0.3) {
                         self.push(PropKind::Campfire, p, yaw_facing((sj.pos - p).normalize_or_zero()), 1.0, 0.7, rng.range_i(0, 4) as u8);
                     }
                 }
-                for k in 0..if self.t.biome == Biome::Taiga { 0 } else { 3 } {
+                for k in 0..if matches!(self.t.biome, Biome::Taiga | Biome::BirchForest) { 0 } else { 3 } {
                     let p = self.beside(j, outside * (edge + 2.2), (k as f32 - 1.0) * 2.4);
                     if self.clearance(p) > 1.4 {
                         let t = Vec3::new(sj.tangent.x, 0.0, sj.tangent.z).normalize();
@@ -3357,6 +3455,30 @@ impl<'a> PropPlacer<'a> {
                     self.around(rng, c, LogPile, 2, 5.0, 9.0, 1.4, (0.8, 1.2), 10.0);
                     self.around(rng, c, Reindeer, 2, 9.0, 15.0, 0.0, (0.9, 1.1), 12.0);
                     self.around(rng, c, SnowPine, 3, 10.0, 16.0, 0.45, (0.8, 1.1), 12.0);
+                }
+                (Biome::BirchForest, 0) => {
+                    // a log cabin with its Christmas tree up in the yard, firewood stacked
+                    self.push(SkiCabin, c, face, 1.0, 3.8, v);
+                    self.around(rng, c, ChristmasTree, 1, 6.5, 8.5, 0.6, (0.9, 1.1), 14.0);
+                    self.around(rng, c, LogPile, 1, 6.0, 9.0, 1.2, (0.9, 1.2), 10.0);
+                    self.around(rng, c, Snowman, 1, 6.0, 9.0, 0.5, (0.9, 1.1), 12.0);
+                }
+                (Biome::BirchForest, 1) => {
+                    // woodcutters' clearing: stacked birch logs, the horse sleigh, deer at the edge
+                    self.push(LogPile, c, face, 1.3, 2.2, v);
+                    self.around(rng, c, LogPile, 1, 5.0, 8.0, 1.3, (0.8, 1.1), 10.0);
+                    self.around(rng, c, Sleigh, 1, 5.0, 8.0, 1.0, (1.0, 1.0), 12.0);
+                    self.around(rng, c, Deer, 2, 9.0, 15.0, 0.0, (0.9, 1.1), 12.0);
+                }
+                (Biome::BirchForest, _) => {
+                    // a frozen forest pond with a snowman keeping watch
+                    if let Some(y) = self.footprint(c, 5.0, 1.1) {
+                        self.push(FrozenPond, Vec3::new(c.x, y, c.z), rng.range(0.0, 6.28), 1.0, 0.0, v);
+                        self.around(rng, c, Snowman, 1, 7.0, 9.0, 0.5, (0.9, 1.1), 10.0);
+                    } else {
+                        self.push(Snowman, c, face, 1.0, 0.5, v);
+                    }
+                    self.around(rng, c, Deer, 2, 9.0, 15.0, 0.0, (0.9, 1.1), 12.0);
                 }
                 (Biome::Poland, 0) => {
                     // Zalipie cottage with flowers painted on its white walls, a shrine at the gate
@@ -3577,11 +3699,77 @@ impl<'a> PropPlacer<'a> {
         }
     }
 
+    /// Snowy Birch Forest: now and then a festive touch by the road, never crowded: a
+    /// decorated spruce in a little clearing (lanterns either side), a lantern or a pair of
+    /// them on posts, a red bow tied round a birch at the verge, a snowman. One "moment"
+    /// every ~350-550 m at most; the Christmas trees at least ~1 km apart.
+    fn festive(&mut self, rng: &mut Rng) {
+        if self.t.biome != Biome::BirchForest {
+            return;
+        }
+        let n = self.n() as isize;
+        let (i0, i1) = if self.open() { (self.t.start_index() as isize + 70, self.finish_idx() - 40) } else { (45, n - 45) };
+        let mut i = i0 + rng.range_i(0, 90) as isize;
+        let mut since_tree = 800.0f32;
+        while i < i1 {
+            let step = rng.range_i(175, 275) as isize;
+            since_tree += step as f32 * SAMPLE_SPACING;
+            let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+            let s = self.smp(i);
+            // nothing in the middle of a tight bend: decorations want to be seen
+            let calm = s.curvature.abs() < 1.0 / 45.0;
+            let e = self.edge(i);
+            let roll = rng.f32();
+            if calm && since_tree > 1000.0 && roll < 0.55 {
+                let p = self.beside(i, side * (e + rng.range(6.5, 9.0)), 0.0);
+                if self.clearance(p) > 5.5 && !self.blocked(p, 2.5) {
+                    self.push(PropKind::ChristmasTree, p, yaw_facing(-self.flat_toward_road(i, p)), rng.range(0.9, 1.15), 0.6, rng.chance(0.55) as u8);
+                    // a little clearing round it so the birches don't crowd it
+                    self.keep_out.push((Vec2::new(p.x, p.z), 4.0));
+                    if rng.chance(0.6) {
+                        for k in [-1.0f32, 1.0] {
+                            let q = self.beside(i, side * (e + 2.4), k * 3.2);
+                            if self.clearance(q) > 1.8 {
+                                self.push(PropKind::Lantern, q, yaw_facing(-self.flat_toward_road(i, q)), 1.0, 0.0, 0);
+                            }
+                        }
+                    }
+                    since_tree = 0.0;
+                }
+            } else if roll < 0.75 {
+                // a lantern on a post, sometimes a pair across the road like a gateway
+                let pair = rng.chance(0.35);
+                for sd in [side, -side] {
+                    let q = self.beside(i, sd * (e + rng.range(1.8, 2.6)), 0.0);
+                    if self.clearance(q) > 1.4 {
+                        self.push(PropKind::Lantern, q, yaw_facing(-self.flat_toward_road(i, q)), 1.0, 0.0, 0);
+                    }
+                    if !pair {
+                        break;
+                    }
+                }
+            } else if roll < 0.92 {
+                // a birch at the verge with a red bow round its trunk
+                let q = self.beside(i, side * (e + rng.range(4.5, 5.5)), 0.0);
+                if self.clearance(q) > 4.2 && !self.blocked(q, 1.0) {
+                    self.push(PropKind::WinterBirch, q, yaw_facing(-self.flat_toward_road(i, q)), rng.range(0.9, 1.1), 0.3, 3);
+                    self.keep_out.push((Vec2::new(q.x, q.z), 1.5));
+                }
+            } else {
+                let q = self.beside(i, side * (e + rng.range(3.0, 4.5)), 0.0);
+                if self.clearance(q) > 2.8 && !self.blocked(q, 1.0) {
+                    self.push(PropKind::Snowman, q, yaw_facing(-self.flat_toward_road(i, q)) + rng.range(-0.4, 0.4), 1.0, 0.5, rng.range_i(0, 6) as u8);
+                }
+            }
+            i += step;
+        }
+    }
+
     /// Fences along calm stretches, a few metres beyond the shoulder.
     fn fences(&mut self, noise_seed: u32) {
         let biome = self.t.biome;
         // no ranch fences in the desert or the deep forest
-        if matches!(biome, Biome::Desert | Biome::Forest | Biome::Taiga | Biome::RiceTerraces | Biome::CottonSavanna) {
+        if matches!(biome, Biome::Desert | Biome::Forest | Biome::Taiga | Biome::RiceTerraces | Biome::CottonSavanna | Biome::BirchForest) {
             return;
         }
         let n = self.n() as isize;
@@ -3775,6 +3963,11 @@ impl<'a> PropPlacer<'a> {
                     Biome::CottonSavanna => {
                         if r < 0.65 { PropKind::Grass } else if r < 0.8 { PropKind::Bush } else if r < 0.92 { PropKind::Rock } else { PropKind::Flowers }
                     }
+                    // dry stalks and seed heads poking out of the drift, buried bushes, spruce
+                    // saplings
+                    Biome::BirchForest => {
+                        if r < 0.5 { PropKind::Grass } else if r < 0.78 { PropKind::Bush } else { PropKind::SnowSpruce }
+                    }
                     // dry stalks through the snow, snow-capped juniper, spruce saplings
                     Biome::Taiga => {
                         if r < 0.5 { PropKind::Grass } else if r < 0.8 { PropKind::Bush } else if r < 0.92 { PropKind::SnowSpruce } else { PropKind::Rock }
@@ -3822,8 +4015,8 @@ impl<'a> PropPlacer<'a> {
                 if self.circuit() {
                     density *= 0.55;
                 }
-                // taiga: the forest goes on as far as the fog lets you see
-                let band = if biome == Biome::Taiga { 72.0 } else { 60.0 };
+                // taiga / birch wood: the forest goes on as far as the fog lets you see
+                let band = if matches!(biome, Biome::Taiga | Biome::BirchForest) { 72.0 } else { 60.0 };
                 if self.open() {
                     if q.dist > band {
                         continue;
@@ -3843,6 +4036,10 @@ impl<'a> PropPlacer<'a> {
                 if biome == Biome::Taiga {
                     // endless spruce: dense everywhere, a wall of trees behind the snowbanks
                     density = (density * 1.35 + 0.28).min(0.95);
+                }
+                if biome == Biome::BirchForest {
+                    // a tall birch wood: white trunks standing close together right behind the drift
+                    density = (density * 1.4 + 0.32).min(0.96);
                 }
                 if !rng.chance(density) {
                     continue;
@@ -3918,16 +4115,20 @@ impl<'a> PropPlacer<'a> {
                         Biome::Taiga => {
                             if r < 0.03 { Rock } else if r < 0.6 { SnowSpruce } else if r < 0.82 { SnowPine } else if r < 0.88 { Birch } else if r < 0.96 { Bush } else { Grass }
                         }
+                        Biome::BirchForest => {
+                            // birches, birches, a young spruce here and there, bushes buried in the drift
+                            if r < 0.82 { WinterBirch } else if r < 0.9 { SnowSpruce } else if r < 0.96 { Bush } else { Grass }
+                        }
                     }
                 };
                 // lavender rows only on level ground
                 let kind = if kind == Lavender && nrm.y < 0.96 { Bush } else { kind };
-                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak | Baobab | Acacia | BlackPine | Cypress | Olive);
+                let tall = matches!(kind, Tree | Pine | Palm | Birch | Blossom | TallTree | Spruce | SnowSpruce | SnowPine | Oak | Baobab | Acacia | BlackPine | Cypress | Olive | WinterBirch);
                 // forest / taiga: the big trunks stand close to the road (like a real forest
                 // stage); in the taiga right behind the snowbank
                 let tall_gap = match biome {
                     Biome::Forest => 3.5,
-                    Biome::Taiga => 4.0,
+                    Biome::Taiga | Biome::BirchForest => 4.0,
                     _ => 6.0,
                 };
                 if tall && q.dist < hw + SHOULDER + tall_gap {
@@ -3944,6 +4145,9 @@ impl<'a> PropPlacer<'a> {
                     Olive => rng.range(0.8, 1.2),
                     Lavender => rng.range(0.7, 1.0),
                     Snowman => 1.0,
+                    WinterBirch => rng.range(0.8, 1.2),
+                    // young spruces growing up under the birches
+                    SnowSpruce if biome == Biome::BirchForest => rng.range(0.3, 0.55),
                     _ => rng.range(0.8, 1.45),
                 };
                 let radius = match kind {
@@ -3960,6 +4164,7 @@ impl<'a> PropPlacer<'a> {
                     SnowPine => 0.4 * scale,
                     LogPile => 1.2 * scale,
                     Birch => 0.3 * scale,
+                    WinterBirch => 0.3 * scale,
                     Cactus => 0.35 * scale,
                     Rock => 0.9 * scale,
                     Snowman => 0.5,

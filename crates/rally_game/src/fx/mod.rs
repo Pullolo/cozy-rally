@@ -208,6 +208,8 @@ impl Fx {
             Biome::CottonSavanna => Vec3::new(1.8, 0.0, 0.8),
             // a fresh breeze off the Adriatic
             Biome::Croatia => Vec3::new(1.6, 0.0, -0.8),
+            // a still winter day in the woods
+            Biome::BirchForest => Vec3::new(0.35, 0.0, -0.2),
         };
         let locals = (0..world.cars.len()).filter(|&i| matches!(world.controllers[i], Controller::Local(_))).collect();
         Fx {

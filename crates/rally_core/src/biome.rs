@@ -32,10 +32,14 @@ pub enum Biome {
     /// olive groves behind dry stone walls, stone villages with terracotta roofs, sailboats
     /// and long bare islands on the horizon
     Croatia,
+    /// Snowy birch forest at Christmas time: a snow-covered road cut through a metre-deep
+    /// drift that buries everything else, tall white birches standing close together, and
+    /// now and then a festive touch (a decorated spruce, lanterns, a red bow on a birch)
+    BirchForest,
 }
 
 /// Random-biome picks (`seed % 5`) only draw from the first five so old seeds keep their biome.
-pub const ALL_BIOMES: [Biome; 12] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines, Biome::RiceTerraces, Biome::CottonSavanna, Biome::Croatia];
+pub const ALL_BIOMES: [Biome; 13] = [Biome::Meadow, Biome::Autumn, Biome::Snow, Biome::Desert, Biome::Coast, Biome::Forest, Biome::Taiga, Biome::Poland, Biome::Philippines, Biome::RiceTerraces, Biome::CottonSavanna, Biome::Croatia, Biome::BirchForest];
 
 #[derive(Clone, Debug)]
 pub struct BiomeStyle {
@@ -376,12 +380,42 @@ impl Biome {
                 has_water: true,
                 tree_density: 0.5,
             },
+            Biome::BirchForest => BiomeStyle {
+                name: "Snowy Birch Forest",
+                // a still white winter afternoon: a pale sky, the low sun a warm glow behind
+                // the birches, soft lilac shade on the snow
+                sky_top: [0.50, 0.62, 0.84],
+                sky_horizon: [0.96, 0.90, 0.88],
+                fog: [0.91, 0.90, 0.94],
+                fog_density: 0.0056,
+                sun_dir: [-0.55, 0.40, -0.45],
+                sun_color: [1.12, 0.97, 0.84],
+                ambient: [0.54, 0.56, 0.70],
+                ground_a: [0.96, 0.97, 1.0],
+                ground_b: [0.90, 0.92, 0.98],
+                cliff: [0.54, 0.55, 0.62],
+                // the road under fresh snow, tyre tracks pressed into it
+                road: [0.85, 0.86, 0.91],
+                road_edge: [0.93, 0.94, 0.98],
+                shoulder: [0.97, 0.97, 1.0],
+                water: [0.62, 0.78, 0.90],
+                // birch twigs (a purple-brown haze), young spruce, holly-berry red
+                leaves: [[0.52, 0.44, 0.49], [0.15, 0.33, 0.25], [0.80, 0.14, 0.16]],
+                // white birch bark
+                trunk: [0.94, 0.93, 0.89],
+                road_surface: Surface::Snow,
+                offroad_surface: Surface::Snow,
+                hill_amp: 18.0,
+                hill_freq: 1.0 / 270.0,
+                has_water: false,
+                tree_density: 1.0,
+            },
         }
     }
 
     /// Snow-covered biomes (snow caps on props, snowfall instead of rain, bright snowy nights)
     pub fn is_snowy(self) -> bool {
-        matches!(self, Biome::Snow | Biome::Taiga)
+        matches!(self, Biome::Snow | Biome::Taiga | Biome::BirchForest)
     }
 
     pub fn from_index(i: usize) -> Biome {

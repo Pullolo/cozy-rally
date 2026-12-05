@@ -67,6 +67,8 @@ fn population(b: Biome) -> &'static [(Group, u16)] {
         Biome::CottonSavanna => &[(Group::Mote, 60), (Group::Petal, 40), (Group::Butterfly, 6), (Group::Gull, 5), (Group::Firefly, 6)],
         // the sea glittering below, gulls riding the breeze, butterflies over the lavender
         Biome::Croatia => &[(Group::Sparkle, 110), (Group::Gull, 12), (Group::Butterfly, 10), (Group::Petal, 30), (Group::Firefly, 6)],
+        // big soft flakes drifting down between the birches, a glitter of diamond dust
+        Biome::BirchForest => &[(Group::Snow, 240), (Group::Diamond, 60), (Group::Sparkle, 6)],
     }
 }
 

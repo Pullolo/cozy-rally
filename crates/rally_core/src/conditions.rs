@@ -77,6 +77,8 @@ pub fn generate(inp: &ConditionsInput) -> (StageConditions, Vec<(f32, f32, Weath
         Biome::CottonSavanna => 0.1,
         // Adriatic summer: clear blue skies, now and then a bank of cloud over the mountains
         Biome::Croatia => 0.12,
+        // soft white winter skies, the odd flurry
+        Biome::BirchForest => 0.4,
     };
     let base_wind = match inp.biome {
         Biome::Coast => rng.range(4.0, 6.5),
@@ -186,7 +188,7 @@ pub fn generate(inp: &ConditionsInput) -> (StageConditions, Vec<(f32, f32, Weath
     let base_wet = wet;
     let dry_rate = match inp.biome {
         Biome::Desert => 1.0 / 500.0,
-        Biome::Snow | Biome::Taiga => 1.0 / 2000.0,
+        Biome::Snow | Biome::Taiga | Biome::BirchForest => 1.0 / 2000.0,
         _ => 1.0 / rng.range(900.0, 1500.0),
     };
     for k in 0..count {
