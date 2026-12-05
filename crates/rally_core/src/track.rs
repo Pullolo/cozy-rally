@@ -689,6 +689,12 @@ fn snowbank(seed: u32, x: f32, z: f32, d: f32) -> f32 {
     bell * (0.5 + 0.6 * n) * gap
 }
 
+/// Variant of a Christmas tree prop: bit 0 = presents underneath (chance `presents`), bit 1 =
+/// the coloured string of fairy lights (two trees in five; the rest are warm white)
+fn xmas_variant(rng: &mut Rng, presents: f32) -> u8 {
+    rng.chance(presents) as u8 | (rng.chance(0.4) as u8) << 1
+}
+
 /// Snowy Birch Forest: the drift that buries the land beyond the road. `d` is the distance
 /// beyond the paved verge (`half_width + SHOULDER`; `f32::MAX` far from any road). The road
 /// is cut into it: the snow climbs from the verge over ~2 m to 0.8-1 m deep, a little higher
@@ -2904,10 +2910,10 @@ impl<'a> PropPlacer<'a> {
                             if rng.chance(0.5) && self.clearance(q) > 1.5 {
                                 self.push(PropKind::Lantern, q, yaw_facing(-self.flat_toward_road(j, q)), 1.0, 0.0, 0);
                             }
-                            if !village_tree && rng.chance(0.35) {
+                            if !village_tree && rng.chance(0.6) {
                                 let q = self.beside(j, side * (self.edge(j) + 7.0), rng.range(4.0, 6.0) * if rng.chance(0.5) { 1.0 } else { -1.0 });
                                 if self.clearance(q) > 5.0 && !self.blocked(q, 1.0) {
-                                    self.push(PropKind::ChristmasTree, q, yaw_facing(-self.flat_toward_road(j, q)), rng.range(0.85, 1.05), 0.6, rng.chance(0.6) as u8);
+                                    self.push(PropKind::ChristmasTree, q, yaw_facing(-self.flat_toward_road(j, q)), rng.range(0.85, 1.05), 0.6, xmas_variant(rng, 0.6));
                                     village_tree = true;
                                 }
                             }
@@ -3700,9 +3706,11 @@ impl<'a> PropPlacer<'a> {
     }
 
     /// Snowy Birch Forest: now and then a festive touch by the road, never crowded: a
-    /// decorated spruce in a little clearing (lanterns either side), a lantern or a pair of
-    /// them on posts, a red bow tied round a birch at the verge, a snowman. One "moment"
-    /// every ~350-550 m at most; the Christmas trees at least ~1 km apart.
+    /// decorated spruce in a little clearing (lanterns either side, sometimes a smaller tree
+    /// beside it), a lantern or a pair of them on posts, a red bow tied round a birch at the
+    /// verge, a snowman. One "moment" every ~350-550 m at most; the Christmas trees at least
+    /// ~350 m apart. Christmas tree variants: bit 0 = presents underneath, bit 1 = the coloured
+    /// string of fairy lights (else warm white).
     fn festive(&mut self, rng: &mut Rng) {
         if self.t.biome != Biome::BirchForest {
             return;
@@ -3710,22 +3718,34 @@ impl<'a> PropPlacer<'a> {
         let n = self.n() as isize;
         let (i0, i1) = if self.open() { (self.t.start_index() as isize + 70, self.finish_idx() - 40) } else { (45, n - 45) };
         let mut i = i0 + rng.range_i(0, 90) as isize;
-        let mut since_tree = 800.0f32;
+        let mut since_tree = 400.0f32;
         while i < i1 {
-            let step = rng.range_i(175, 275) as isize;
+            let step = rng.range_i(150, 230) as isize;
             since_tree += step as f32 * SAMPLE_SPACING;
             let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
-            let s = self.smp(i);
-            // nothing in the middle of a tight bend: decorations want to be seen
-            let calm = s.curvature.abs() < 1.0 / 45.0;
-            let e = self.edge(i);
             let roll = rng.f32();
-            if calm && since_tree > 1000.0 && roll < 0.55 {
+            // nothing in the middle of a tight bend: decorations want to be seen. A tree looks
+            // a little further along the road for a calm stretch.
+            let calm = |j: isize| self.smp(j).curvature.abs() < 1.0 / 35.0;
+            let tree_at = if since_tree > 330.0 && roll < 0.62 { (0..48).step_by(4).map(|k| i + k).find(|&j| j < i1 && calm(j)) } else { None };
+            let e = self.edge(i);
+            if let Some(ti) = tree_at {
+                let i = ti;
+                let e = self.edge(i);
                 let p = self.beside(i, side * (e + rng.range(6.5, 9.0)), 0.0);
                 if self.clearance(p) > 5.5 && !self.blocked(p, 2.5) {
-                    self.push(PropKind::ChristmasTree, p, yaw_facing(-self.flat_toward_road(i, p)), rng.range(0.9, 1.15), 0.6, rng.chance(0.55) as u8);
+                    self.push(PropKind::ChristmasTree, p, yaw_facing(-self.flat_toward_road(i, p)), rng.range(0.9, 1.15), 0.6, xmas_variant(rng, 0.55));
                     // a little clearing round it so the birches don't crowd it
                     self.keep_out.push((Vec2::new(p.x, p.z), 4.0));
+                    if rng.chance(0.4) {
+                        // a smaller tree keeping it company
+                        let along = if rng.chance(0.5) { 1.0 } else { -1.0 } * rng.range(3.6, 4.6);
+                        let q = self.beside(i, side * (e + rng.range(8.5, 10.5)), along);
+                        if self.clearance(q) > 3.5 && !self.blocked(q, 1.5) {
+                            self.push(PropKind::ChristmasTree, q, yaw_facing(-self.flat_toward_road(i, q)), rng.range(0.6, 0.75), 0.45, xmas_variant(rng, 0.3));
+                            self.keep_out.push((Vec2::new(q.x, q.z), 2.8));
+                        }
+                    }
                     if rng.chance(0.6) {
                         for k in [-1.0f32, 1.0] {
                             let q = self.beside(i, side * (e + 2.4), k * 3.2);
@@ -3736,7 +3756,7 @@ impl<'a> PropPlacer<'a> {
                     }
                     since_tree = 0.0;
                 }
-            } else if roll < 0.75 {
+            } else if roll < 0.8 {
                 // a lantern on a post, sometimes a pair across the road like a gateway
                 let pair = rng.chance(0.35);
                 for sd in [side, -side] {

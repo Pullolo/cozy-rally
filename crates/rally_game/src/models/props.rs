@@ -1928,10 +1928,15 @@ fn lamp_post(m: &mut MeshBuilder, f: &Frame) {
     m.cube(f.at(0.0, LAMP_HEAD_Y - 0.02, LAMP_HEAD_Z), Vec3::new(0.32, 0.03, 0.24), rgb([0.86, 0.86, 0.8]));
 }
 
+/// The local frame a prop is built in (position, yaw, scale and its variation seed)
+fn prop_frame(p: &Prop) -> Frame {
+    let base = Mat4::from_scale_rotation_translation(Vec3::splat(p.scale), Quat::from_rotation_y(p.rot_y), p.pos);
+    Frame { base, pos: p.pos, s: p.scale, seed: (p.pos.x * 0.37 + p.pos.z * 0.71).fract() * 10.0 }
+}
+
 /// Append a prop (world space) to `m`
 pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
-    let base = Mat4::from_scale_rotation_translation(Vec3::splat(p.scale), Quat::from_rotation_y(p.rot_y), p.pos);
-    let f = Frame { base, pos: p.pos, s: p.scale, seed: (p.pos.x * 0.37 + p.pos.z * 0.71).fract() * 10.0 };
+    let f = prop_frame(p);
     use PropKind::*;
     match p.kind {
         Tree => tree(m, &f, p, style),
@@ -3421,11 +3426,69 @@ fn present(m: &mut MeshBuilder, f: &Frame, c: Vec3, half: Vec3, yaw: f32, paper:
 }
 
 /// Decorated young spruce (~4.5 m at scale 1), see `PropKind::ChristmasTree`
+/// Christmas tree tiers: (centre height, base radius, half height) of each cone
+const TREE_TIERS: [(f32, f32, f32); 5] = [(0.95, 1.35, 0.75), (1.8, 1.1, 0.7), (2.6, 0.84, 0.62), (3.3, 0.58, 0.55), (3.9, 0.34, 0.45)];
+/// Height of the star on top of a Christmas tree (local, scale 1)
+const TREE_STAR_Y: f32 = 4.55;
+/// The coloured string of fairy lights: red, gold, blue, warm white, green
+const LIGHTS_MULTI: [[f32; 3]; 5] = [[1.0, 0.14, 0.1], [1.0, 0.62, 0.1], [0.16, 0.36, 1.0], [1.0, 0.9, 0.55], [0.2, 0.95, 0.28]];
+
+/// Fairy lights of a Christmas tree in its local frame, (position, colour): a string
+/// spiralling five times round the tree just proud of the needles, warm white with a few gold
+/// bulbs, or (variant bit 1) the coloured string
+fn tree_lights(f: &Frame, variant: u8) -> Vec<(Vec3, [f32; 3])> {
+    let spin = f.r(6.0) * TAU;
+    // cone radius at height y (outer skin of the tiers)
+    let skin = |y: f32| -> f32 {
+        let mut best = 0.0f32;
+        for &(ty, r, hh) in &TREE_TIERS {
+            let t = (y - (ty - hh)) / (2.0 * hh);
+            if (0.0..=1.0).contains(&t) {
+                best = best.max(r * (1.0 - t));
+            }
+        }
+        best
+    };
+    let multi = variant & 2 != 0;
+    let n = 48;
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let t = (k as f32 + 0.5) / n as f32;
+        let y = 4.15 - t * 3.7;
+        let a = spin + 0.7 + t * 5.0 * TAU;
+        let r = skin(y) * 0.95 + 0.05;
+        if r < 0.1 {
+            continue;
+        }
+        let col = if multi {
+            LIGHTS_MULTI[k % LIGHTS_MULTI.len()]
+        } else if k % 6 == 3 {
+            GOLD
+        } else {
+            FAIRY
+        };
+        out.push((Vec3::new(a.cos() * r, y, a.sin() * r), col));
+    }
+    out
+}
+
+/// World positions and colours of every fairy light on a Christmas tree prop (the night
+/// glow draws one at each bulb: night.rs)
+pub fn christmas_lights(p: &Prop) -> Vec<(Vec3, [f32; 3])> {
+    let f = prop_frame(p);
+    tree_lights(&f, p.variant).into_iter().map(|(q, c)| (f.p_v(q), c)).collect()
+}
+
+/// World position of the star on top of a Christmas tree prop
+pub fn christmas_star(p: &Prop) -> Vec3 {
+    prop_frame(p).p(0.0, TREE_STAR_Y, 0.0)
+}
+
 fn christmas_tree(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let trunk = rgb(shade([0.46, 0.32, 0.24], 0.9));
     m.frustum(f.at(0.0, 0.25, 0.0), 0.14, 0.11, 0.35, 5, trunk, trunk);
     let green = shade(style.leaves[1], 0.95 + 0.1 * f.r(2.0));
-    let tiers = [(0.95f32, 1.35f32, 0.75f32), (1.8, 1.1, 0.7), (2.6, 0.84, 0.62), (3.3, 0.58, 0.55), (3.9, 0.34, 0.45)];
+    let tiers = TREE_TIERS;
     let spin = f.r(6.0) * TAU;
     let mk = m.mark();
     for (i, &(y, r, hh)) in tiers.iter().enumerate() {
@@ -3435,28 +3498,9 @@ fn christmas_tree(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) 
         m.frustum(f.atr(0.0, y + hh * 0.55, 0.0, Quat::from_rotation_y(spin + i as f32 * 0.6 + 0.3)), r * 0.42, 0.0, hh * 0.42, 7, rgb(SNOW), rgb(SNOW));
     }
     sway_up(m, mk, f.pos.y, 1.0 * f.s, 3.5 * f.s, 0.12);
-    // cone radius at height y (outer skin of the tiers)
-    let skin = |y: f32| -> f32 {
-        let mut best = 0.0f32;
-        for &(ty, r, hh) in &tiers {
-            let t = (y - (ty - hh)) / (2.0 * hh);
-            if (0.0..=1.0).contains(&t) {
-                best = best.max(r * (1.0 - t));
-            }
-        }
-        best
-    };
-    // a string of warm fairy lights spiralling down the tree
-    let n = 30;
-    for k in 0..n {
-        let t = (k as f32 + 0.5) / n as f32;
-        let y = 4.1 - t * 3.6;
-        let a = spin + t * 4.2 * TAU;
-        let r = skin(y) * 0.92 + 0.04;
-        if r < 0.08 {
-            continue;
-        }
-        bulb(m, f, Vec3::new(a.cos() * r, y, a.sin() * r), 0.045, if k % 7 == 3 { GOLD } else { FAIRY });
+    // the string of fairy lights (static, so the night glows stay on their bulbs)
+    for (q, col) in tree_lights(f, p.variant) {
+        bulb(m, f, q, 0.06, col);
     }
     // red and gold baubles hanging from the tier rims
     for k in 0..12 {
@@ -3468,7 +3512,7 @@ fn christmas_tree(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) 
         let col = if k % 3 == 1 { GOLD } else { BAUBLE_RED };
         m.blob(f.at(a.cos() * rr, y - 0.08, a.sin() * rr), Vec3::splat(0.1 + 0.03 * f.r(k as f32)), 2, 6, rgb(col));
     }
-    star(m, f, Vec3::new(0.0, 4.55, 0.0), 0.3, GOLD);
+    star(m, f, Vec3::new(0.0, TREE_STAR_Y, 0.0), 0.3, GOLD);
     if p.variant % 2 == 1 {
         // presents at its foot, toward the road
         let papers = [[0.80, 0.16, 0.18], [0.96, 0.93, 0.84], [0.22, 0.46, 0.34], [0.86, 0.70, 0.30]];

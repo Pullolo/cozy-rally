@@ -42,7 +42,10 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                loops and stages, not circuits), with a drift-wall ribbon along the verge drawn by
                scene.rs `snow_banks`; dense tall WinterBirch props; a few festive touches spaced
                hundreds of metres apart (track.rs `PropPlacer::festive`: ChristmasTree, Lantern,
-               a red bow on a birch, Sleigh / Snowman set pieces) that glow at night (night.rs)
+               a red bow on a birch, Sleigh / Snowman set pieces). Every fairy light on a
+               Christmas tree glows on its own, day and night (night.rs `FairyLights`, bulb
+               positions shared with the mesh through models::props `christmas_lights`);
+               lanterns and the trees' light pools glow at night (night.rs `Glow::Festive`)
                shares snow caps / snowfall / bright snowy nights. Taiga: plowed snowbanks are
                terrain berms beside the verge (track.rs `snowbank`), aurora on night stages
   coast.rs     CoastField (Croatia): per 10 m cell the side of the nearest road stretch (sea /

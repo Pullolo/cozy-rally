@@ -83,6 +83,8 @@ pub struct RaceSession {
     pub hold: bool,
     /// Night race state (headlamps, beams, fireflies); None by day
     pub night: Option<crate::night::Night>,
+    /// Fairy lights on the Christmas trees (Snowy Birch Forest), day and night
+    pub fairy: Option<crate::night::FairyLights>,
     /// Online, after finishing: player 1's camera follows this car instead of their own
     /// (`set_spectate`); their own car keeps coasting on autopilot
     pub spectate: Option<usize>,
@@ -191,10 +193,11 @@ impl RaceSession {
             .map(|(i, p)| LocalPlayer { car: local_cars[i], input: PlayerInput::new(p.scheme), cam: ChaseCam::new(), name: p.name.clone() })
             .collect();
         let night = config.track.night.then(|| crate::night::Night::new(world.cars.len(), &track, config.track.seed));
+        let fairy = crate::night::FairyLights::new(&track, config.track.seed);
         let fx = Fx::new(&world);
         let tt = crate::gameplay::session_start(&config, &local_cars, gpu); // [gameplay]
         let special = crate::special_mode::SpecialRun::new(&track, world.cars.len());
-        RaceSession { config, world, scene, cars, names, ais, players, alpha: 0.0, time: 0.0, frame_events: Vec::new(), paused: false, fx, tt, paints, cam_override: None, hold: false, night, spectate: None, special }
+        RaceSession { config, world, scene, cars, names, ais, players, alpha: 0.0, time: 0.0, frame_events: Vec::new(), paused: false, fx, tt, paints, cam_override: None, hold: false, night, fairy, spectate: None, special }
     }
 
     pub fn free(self, gpu: &mut Gpu) {
@@ -464,6 +467,9 @@ impl RaceSession {
             if let Some(n) = &self.night {
                 n.draw_fireflies(gpu, &view, &self.scene.env, self.time);
                 n.draw_posts(gpu, &view, &self.scene.env);
+            }
+            if let Some(f) = &self.fairy {
+                f.draw(gpu, &view, &self.scene.env, self.time, self.night.is_some());
             }
             if !inset {
                 crate::gameplay::draw_world_overlays(self, gpu, &view, i); // [gameplay] racing line + ghost

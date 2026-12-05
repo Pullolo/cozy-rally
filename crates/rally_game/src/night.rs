@@ -1,5 +1,6 @@
 //! Night races: headlights (the only real light), high/low beam, lamps knocked out by big
 //! hits, glowing tail lights and fireflies drifting over the meadows.
+//! Also the fairy lights on Christmas trees (`FairyLights`), which glow by day as well.
 //!
 //! Lighting model: the moon gives a faint blue fill (scene.rs `TimeOfDay::Night`), so what you
 //! can actually read of the road is what your own lamps reach. Low beam is wide and short
@@ -43,6 +44,92 @@ pub struct Night {
     posts: Vec<PostLight>,
     /// Per car: 0..1 high beam brought up to full (eases in / out over ~0.3 s), times lamp health
     beam_reach: Vec<f32>,
+}
+
+/// One Christmas tree's lights: every bulb (world position, colour) and the star on top
+struct FairyTree {
+    centre: Vec3,
+    star: Vec3,
+    bulbs: Vec<(Vec3, [f32; 3])>,
+}
+
+/// The fairy lights on a track's Christmas trees (Snowy Birch Forest), lit day and night:
+/// every bulb glows in its own colour and twinkles gently, the star on top shines brighter.
+/// By day they are small bright points; at night each bulb has a soft halo, and far away
+/// they fade into the tree's own glow (`Night::draw_posts`).
+pub struct FairyLights {
+    trees: Vec<FairyTree>,
+    seed: u32,
+}
+
+impl FairyLights {
+    /// None when the track has no Christmas trees
+    pub fn new(track: &rally_core::track::Track, seed: u64) -> Option<FairyLights> {
+        let trees: Vec<FairyTree> = track
+            .props
+            .iter()
+            .filter(|p| p.kind == rally_core::track::PropKind::ChristmasTree)
+            .map(|p| FairyTree { centre: p.pos + Vec3::Y * (2.3 * p.scale), star: crate::models::christmas_star(p), bulbs: crate::models::christmas_lights(p) })
+            .collect();
+        (!trees.is_empty()).then_some(FairyLights { trees, seed: seed as u32 })
+    }
+
+    pub fn draw(&self, gpu: &mut Gpu, view: &View, env: &Environment, time: f32, night: bool) {
+        // separate bulbs are drawn up to this far (at night beyond it the tree's halo stands in)
+        let max_d = if night { 320.0 } else { 170.0 };
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut idx: Vec<u16> = Vec::new();
+        for (ti, t) in self.trees.iter().enumerate() {
+            let d = t.centre.distance(view.eye);
+            if d > max_d || !view.sphere_visible(t.centre, 3.2) {
+                continue;
+            }
+            if verts.len() > 60000 {
+                break;
+            }
+            let tc = (view.eye - t.centre).normalize_or_zero();
+            let right = tc.cross(Vec3::Y).normalize_or_zero();
+            let up = right.cross(tc);
+            let fade = ((max_d - d) / 60.0).clamp(0.0, 1.0);
+            // big enough to stay a visible dot of light a long way off
+            let r = if night { 0.16 + d * 0.0042 } else { 0.075 + d * 0.0017 };
+            let white = if night { 0.3 } else { 0.2 };
+            for (k, &(b, col)) in t.bulbs.iter().enumerate() {
+                let h = hash(self.seed ^ (ti as u32 * 7919 + k as u32 * 131));
+                let tw = 0.72 + 0.28 * (time * (1.2 + 1.1 * h) + h * 40.0).sin();
+                glow_sprite(&mut verts, &mut idx, b + tc * 0.1, right, up, r, col, white, tw * fade);
+            }
+            let tw = 0.88 + 0.12 * (time * 0.9 + ti as f32).sin();
+            glow_sprite(&mut verts, &mut idx, t.star + tc * 0.2, right, up, r * 2.6 + if night { 0.25 } else { 0.06 }, [1.0, 0.82, 0.4], 0.4, tw * fade.max(0.5));
+        }
+        if !idx.is_empty() {
+            let tint = if night { [2.1, 2.0, 1.95, 1.0] } else { [1.6, 1.55, 1.5, 1.0] };
+            let p = DrawParams { unlit: 1.0, tint, cast_shadow: false, receive_shadow: false, ..Default::default() };
+            gpu.draw_dynamic(&verts, &idx, view, env, Mat4::IDENTITY, &p, 1);
+        }
+    }
+}
+
+/// A glowing point facing the camera: a core (`white` of the way to white) over a soft halo
+/// of radius `r` in the light's own colour
+#[allow(clippy::too_many_arguments)]
+fn glow_sprite(verts: &mut Vec<Vertex>, idx: &mut Vec<u16>, c: Vec3, right: Vec3, up: Vec3, r: f32, col: [f32; 3], white: f32, a: f32) {
+    const RING: u16 = 6;
+    let b = verts.len() as u16;
+    let core = [white + col[0] * (1.0 - white), white + col[1] * (1.0 - white), white + col[2] * (1.0 - white)];
+    verts.push(Vertex { pos: c.to_array(), normal: [0.0, 1.0, 0.0], color: rgba(core, a) });
+    for (rr, ca) in [(0.32f32, 0.9f32), (1.0, 0.0)] {
+        for j in 0..RING {
+            let ang = (j as f32 + 0.5 * rr) / RING as f32 * std::f32::consts::TAU;
+            let q = c + (right * ang.cos() + up * ang.sin()) * (r * rr);
+            verts.push(Vertex { pos: q.to_array(), normal: [0.0, 1.0, 0.0], color: rgba(col, a * ca) });
+        }
+    }
+    for j in 0..RING {
+        let k = (j + 1) % RING;
+        idx.extend_from_slice(&[b, b + 1 + j, b + 1 + k]);
+        idx.extend_from_slice(&[b + 1 + j, b + 1 + RING + j, b + 1 + RING + k, b + 1 + j, b + 1 + RING + k, b + 1 + k]);
+    }
 }
 
 /// A circuit floodlight: head position and where it is aimed (the nearest bit of track)
@@ -327,7 +414,8 @@ impl Night {
                 Glow::Fire => (2.4 + d * 0.012, p.head - Vec3::Y * 2.4 + tc * 0.6, [1.0, 0.62, 0.25], 0.95),
                 Glow::Flood => (1.1 + d * 0.012, p.head - Vec3::Y * 0.08 + tc * 0.4, [1.0, 0.86, 0.62], 0.95),
                 // a whole Christmas tree glows softly; a lantern is a small bright point
-                Glow::Festive if p.range > 6.0 => (2.3 + d * 0.008, p.head + tc * 1.4, [1.0, 0.8, 0.5], 0.42),
+                // (faint: every bulb has its own glow, see FairyLights)
+                Glow::Festive if p.range > 6.0 => (2.0 + d * 0.008, p.head + tc * 1.4, [1.0, 0.8, 0.5], 0.2),
                 Glow::Festive => (0.55 + d * 0.006, p.head + tc * 0.2, [1.0, 0.84, 0.55], 0.8),
             };
             let b = verts.len() as u16;
