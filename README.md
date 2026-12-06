@@ -25,6 +25,8 @@ physics. Everything (models, sounds, music) is generated in code.
   Size: Nordring): narrow, hilly, left-right forest road with flying brows and two carousels
 - AI with racing lines, split-screen, gamepads, Time Trial with ghost
 - Online races with up to 4 friends on a server you host yourself (`rally_server`)
+- Online championship: a short season (2-4 rallies) for up to 4 friends, invented rivals fill
+  the field like in the World Championship; standings, damage and the Power Stage included
 - Procedural synth audio and music
 
 ## Build
@@ -84,6 +86,19 @@ Everyone loads the same track and waits at the line; the countdown starts when a
 loaded. Finish times come from the server; afterwards **Back to lobby** for the next race.
 Escape opens the pause menu but the race keeps going (your car brakes); **Leave race** returns
 to the lobby. If a friend disconnects, an AI drives their car home.
+
+**Online championship**
+In the race setup the leader picks **Discipline: Championship**, a tier (Junior / Pro /
+Legend), a length (Short 2 rallies, Medium 3, Long 4; 5 to 11 stages), collisions and assists.
+Everyone drives the same rally car; paint is free. **Start championship!** gives everyone in
+the lobby a seat (up to 4) and invented rivals fill the field to 10, scored like the World
+Championship: rally points 25-18-15-12-10-8-6-4-2-1 plus the Power Stage bonus, no restarts,
+damage carries through a rally. The server's course car drives each stage first (its time sets
+the rivals' pace); then the leader starts it and you race it together. After every stage you see
+the stage times against the whole field, after every rally the points. A DNF, a wrecked car or
+leaving the stage retires you from that rally (you drive the rest for fun). If you drop out,
+rejoin with the same name to take your seat back; players who arrive later drive along as guests.
+The leader can end the championship at any time from its screen.
 
 **Troubleshooting**
 - *Nobody is hosting there (connection refused)*: the server isn't running, or wrong address/port.

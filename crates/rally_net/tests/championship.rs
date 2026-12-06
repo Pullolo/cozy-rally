@@ -84,6 +84,10 @@ fn online_championship_season() {
         let size = bincode::serialize(&ServerMsg::Champ(Some(Box::new(ch.clone())))).unwrap().len();
         assert!(size < MAX_FRAME / 4, "championship message is {size} bytes");
     }
+    // a new paint shows in the tables; one another seat has shifts to a free colour
+    let bob = rig.clients.iter().position(|c| c.me().is_some_and(|m| m.name == "Bob")).unwrap();
+    rig.clients[bob].send(&ClientMsg::SetCar { car: 3, paint: 2 });
+    rig.until("bob's paint", 10, |r| r.clients.iter().all(|c| c.champ.as_ref().is_some_and(|ch| ch.seats[1].paint == 3 && ch.season.drivers[1].paint == 3)));
     // not while a championship runs: new race settings
     rig.clients[lead].send(&ClientMsg::SetSettings(RaceSettings { champ: None, ..settings.clone() }));
     let ids: Vec<PlayerId> = rig.clients.iter().map(|c| c.my_id).collect();

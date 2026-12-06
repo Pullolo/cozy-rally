@@ -72,6 +72,9 @@ tools\release.ps1                                         # all artifacts -> dis
   COZY_ONLINE_LEAD=2`, picks a 1-lap race and starts once 2 players are in. Afterwards:
   `Stop-Process -Name rally_server, rally_game` (a running server locks its exe for cargo) and
   `adb reverse --remove-all`.
+- Online championship: the PC leader adds `COZY_ONLINE_CHAMP=2` (2, 3 or 4 rallies). With
+  `COZY_AUTOPLAY=1 COZY_ONLINE_AUTO=1 COZY_TURBO=10` on every PC client a whole season plays
+  itself in a few minutes (results continue, the leader starts each stage).
 - Run PC test instances with `COZY_DATA_DIR` / `COZY_SETTINGS` pointing into `target\` so the
   user's own saves aren't touched.
 

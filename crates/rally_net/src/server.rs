@@ -230,6 +230,25 @@ impl Server {
                     i.car = car;
                     i.paint = paint;
                 }
+                // a person's new paint shows in the championship tables too (a colour another
+                // seat has shifts to a free one, like on the grid)
+                if let Some(ch) = self.champ.as_mut() {
+                    if let Some(seat) = ch.state.seat_of(id) {
+                        let mut p = paint % PAINT_COUNT;
+                        let mut guard = 0;
+                        while ch.state.seats.iter().enumerate().any(|(j, s)| j != seat && s.paint == p) && guard < PAINT_COUNT {
+                            p = (p + 1) % PAINT_COUNT;
+                            guard += 1;
+                        }
+                        if ch.state.seats[seat].paint != p {
+                            ch.state.seats[seat].paint = p;
+                            if let Some(d) = ch.state.season.drivers.get_mut(seat) {
+                                d.paint = p;
+                            }
+                            self.champ_dirty = true;
+                        }
+                    }
+                }
                 self.lobby_dirty = true;
             }
             ClientMsg::SetReady(r) => {
@@ -486,7 +505,8 @@ impl Server {
     fn create_champ(&mut self, log: &mut Vec<String>) {
         let Some(settings) = self.settings.clone() else { return };
         let Some(setup) = settings.champ else { return };
-        let people: Vec<(PlayerId, String, u8)> = self.clients.iter().filter_map(|c| c.info.as_ref()).take(MAX_HUMANS).map(|i| (i.id, i.name.clone(), i.paint)).collect();
+        // (the grid's paints: friends who picked the same colour are told apart in the tables)
+        let people: Vec<(PlayerId, String, u8)> = self.make_grid().into_iter().take(MAX_HUMANS).map(|g| (g.id, g.name, g.paint)).collect();
         if people.is_empty() {
             return;
         }

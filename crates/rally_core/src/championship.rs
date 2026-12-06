@@ -251,6 +251,17 @@ pub struct StageResult {
     pub damages: Vec<f32>,
 }
 
+impl StageResult {
+    /// Driver `i`'s penalty seconds (a person; online seasons keep one per person)
+    pub fn penalty_of(&self, i: usize) -> f32 {
+        if self.penalties.is_empty() { if i == PLAYER { self.penalty } else { 0.0 } } else { self.penalties.get(i).copied().unwrap_or(0.0) }
+    }
+    /// Damage driver `i` (a person) took on this stage
+    pub fn damage_of(&self, i: usize) -> f32 {
+        if self.damages.is_empty() { if i == PLAYER { self.damage } else { 0.0 } } else { self.damages.get(i).copied().unwrap_or(0.0) }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RallyResult {
     pub stages: Vec<StageResult>,
@@ -731,7 +742,15 @@ impl Championship {
         if self.season_over() {
             return Vec::new();
         }
-        let (times, _) = self.rival_times(self.rally, self.stage, reference);
+        self.stage_targets_at(self.rally, self.stage, reference)
+    }
+
+    /// The rivals' times on stage `k` of rally `r` for `reference`, fastest first
+    pub fn stage_targets_at(&self, r: usize, k: usize, reference: f32) -> Vec<(usize, f32)> {
+        if r >= self.rallies.len() || k >= self.rallies[r].stages.len() {
+            return Vec::new();
+        }
+        let (times, _) = self.rival_times(r, k, reference);
         let mut v: Vec<(usize, f32)> = times.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, t))).collect();
         v.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
         v

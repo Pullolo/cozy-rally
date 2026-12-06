@@ -23,6 +23,8 @@ pub struct OnlineGrid {
     pub assists_fixed: bool,
     /// Event races: the leader's fireworks message for everyone
     pub message: Option<String>,
+    /// A stage of the online championship
+    pub champ: Option<ChampLink>,
 }
 
 pub struct OnlineRace {
@@ -55,6 +57,9 @@ pub struct Online {
     pub contact: bool,
     inbox: Vec<NetEvent>,
     sent_car: Option<(u8, u8)>,
+    /// Online championship: the results last looked at (season seed, `OnlineChamp::serial`;
+    /// None = not seen this championship yet)
+    pub champ_seen: Option<(u64, u32)>,
 }
 
 impl Online {
@@ -73,7 +78,13 @@ impl Online {
             contact: false,
             inbox: Vec::new(),
             sent_car: None,
+            champ_seen: None,
         }
+    }
+
+    /// The server's online championship, if one is running
+    pub fn champ(&self) -> Option<&OnlineChamp> {
+        self.client.as_ref().filter(|c| c.status == Status::Connected).and_then(|c| c.champ.as_ref())
     }
 
     pub fn connected(&self) -> bool {
@@ -121,6 +132,7 @@ impl Online {
         if let Some(c) = self.client.as_mut() {
             c.disconnect();
         }
+        self.champ_seen = None;
         self.client = None;
         self.race = None;
         self.pending_start = None;
@@ -152,6 +164,17 @@ impl Online {
         let me = grid.iter().find(|g| g.id == my_id)?;
         let player = PlayerSlot { car: me.car as usize, paint: me.paint as usize, scheme: Scheme::Both, name: me.name.clone() };
         let slots: Vec<PlayerId> = s.grid.iter().map(|g| g.id).collect();
+        // a championship stage: my seat drives it for points (guests drive along)
+        let mut mode = crate::gameplay::GameMode::Race;
+        if let (Some(link), Some(ch)) = (&s.champ, self.client.as_ref().and_then(|c| c.champ.as_ref())) {
+            let seat = slots.iter().position(|&p| p == my_id).and_then(|i| link.seats.get(i).copied().flatten()).map(|x| x as usize);
+            crate::championship_mode::start_online_stage(ch, link, seat);
+            if seat.is_some() {
+                mode = crate::gameplay::GameMode::Championship;
+            }
+            // results from before this stage are old news
+            self.champ_seen = Some((ch.season.seed, ch.serial));
+        }
         self.race = Some(OnlineRace { race_id: s.race_id, my_id, remotes: slots.iter().map(|&id| if id == my_id { None } else { Some(RemoteCar::default()) }).collect(), slots, go: false, sent_finish: false, send_acc: 0.0, official: None });
         Some(SessionConfig {
             track: s.settings.track.clone(),
@@ -160,8 +183,8 @@ impl Online {
             ai_count: 0,
             ai_skill: 0.7,
             assist_level,
-            mode: crate::gameplay::GameMode::Race,
-            online: Some(OnlineGrid { entries: grid, my_id, contact: s.settings.contact, assists_fixed: s.settings.assists.is_some(), message: s.settings.message.clone() }),
+            mode,
+            online: Some(OnlineGrid { entries: grid, my_id, contact: s.settings.contact, assists_fixed: s.settings.assists.is_some(), message: s.settings.message.clone(), champ: s.champ.clone() }),
         })
     }
 
@@ -169,9 +192,10 @@ impl Online {
     pub fn session_ready(&mut self, sess: &mut RaceSession) {
         if let Some(r) = &self.race {
             sess.hold = true;
-            // the server ends online races (RaceOver, 60 s after the first finisher): the local
-            // grace only backs it up, so nobody still racing is cut off early
-            sess.world.race.finish_grace = 90.0;
+            // the server ends online races (RaceOver, 60 s after the first finisher; 3 minutes
+            // on championship stages): the local grace only backs it up, so nobody still
+            // racing is cut off early
+            sess.world.race.finish_grace = if sess.config.online.as_ref().is_some_and(|g| g.champ.is_some()) { 240.0 } else { 90.0 };
             let id = r.race_id;
             self.send(&ClientMsg::Loaded { race_id: id });
         }
@@ -264,7 +288,12 @@ impl Online {
             if let Some(t) = racer.finish_time {
                 r.sent_finish = true;
                 // event races: snapped wedding ribbons count in the official time
-                let t = t + crate::special_mode::penalty(sess, me);
+                let mut t = t + crate::special_mode::penalty(sess, me);
+                // championship stages: reset penalties too, and the damage the car took
+                if let Some((penalty, damage)) = crate::championship_mode::online_report() {
+                    t += penalty;
+                    out.push(ClientMsg::ChampReport { race_id: r.race_id, penalty, damage });
+                }
                 out.push(ClientMsg::Finished { race_id: r.race_id, time: t });
             }
         }
@@ -312,6 +341,18 @@ pub fn race_summary(s: &RaceSettings) -> (String, String) {
         (_, LayoutKind::PointToPoint { length_m }) => format!("Rally stage A to B, {:.0} km", length_m / 1000.0),
         _ => format!("Rally loop, {} lap{}", s.laps, if s.laps == 1 { "" } else { "s" }),
     };
+    // an online championship: the season decides the stages
+    if let Some(ch) = &s.champ {
+        let tier = rally_core::championship::Tier::ALL[(ch.tier as usize).min(2)];
+        let n = ch.rallies as usize;
+        let track = format!("Championship: {n} rallies, {} stages  -  {} tier  -  rivals fill the field", 2 + 3 * n.saturating_sub(1), tier.name());
+        let rules = vec![
+            if s.contact { "Contact on".to_string() } else { "Ghost cars".to_string() },
+            s.assists.and_then(|a| crate::ASSISTS.get(a as usize)).map_or("own assists".to_string(), |a| format!("everyone on {} assists", a.0)),
+            format!("everyone in a {}", s.same_car.map_or("?", car_name)),
+        ];
+        return (track, rules.join("  -  "));
+    }
     // event races: the event's name says it all (its road, weather and light are fixed)
     if let Some(ev) = rally_core::special::of_params(t) {
         let mut track = format!("Event race: {}  -  {:.1} km", ev.name(), ev.stage.distance_km());
@@ -529,7 +570,20 @@ impl Online {
         if leader {
             if settings.is_none() || race_running {
                 button_disabled(focus, if race_running { "Race running" } else { "Pick a race first" }, ix + half + 16.0 * s, by, half, rh, PEACH);
-            } else if button(focus, if all_ready { "Start race!" } else { "Start (not all ready)" }, ix + half + 16.0 * s, by, half, rh, PEACH) {
+            } else if button(
+                focus,
+                match (settings.as_ref().is_some_and(|st| st.champ.is_some()), all_ready) {
+                    (true, true) => "Start championship!",
+                    (true, false) => "Start (not all ready)",
+                    (false, true) => "Start race!",
+                    (false, false) => "Start (not all ready)",
+                },
+                ix + half + 16.0 * s,
+                by,
+                half,
+                rh,
+                PEACH,
+            ) {
                 self.send(&ClientMsg::StartRace);
             }
         } else if has_race {

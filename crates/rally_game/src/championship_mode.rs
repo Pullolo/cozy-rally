@@ -9,6 +9,10 @@
 //!   finish (`Championship::finish_stage`, saved at once);
 //! * `hud_chips` draws the damage meter and the next rival time to beat under the timer.
 //!
+//! Online championship stages (`start_online_stage`) run through the same code: the season
+//! is the server's (rally_net `OnlineChamp`), so the finish isn't scored here but reported to
+//! the server (`online_report`: penalties and damage, sent with the finish by online.rs).
+//!
 //! Files (user data dir, `championship/`): `season.json` (the season under way) and
 //! `career.json` (the trophy cabinet: every finished season, kept across new championships).
 use crate::game::{PlayerSlot, RaceSession, SessionConfig};
@@ -37,6 +41,12 @@ struct Active {
     /// (time, amount) of the last damage toast
     toast: (f64, f32),
     done: bool,
+    /// Driver names of the season (HUD)
+    names: Vec<String>,
+    /// An online championship stage (the server scores it)
+    online: bool,
+    /// The run counts: false online for a person already out of the rally (driving for fun)
+    counts: bool,
 }
 
 #[derive(Default)]
@@ -212,11 +222,47 @@ pub fn start_stage(reference: f32, assist_level: f32) -> Option<SessionConfig> {
             mode: GameMode::Championship,
             online: None,
         };
+        let names = c.drivers.iter().map(|d| d.name.clone()).collect();
         save(&st);
-        st.active = Some(Active { seed: def.params.seed, name: def.name.clone(), base_torque: 0.0, damage_start, damage: 0.0, resets: 0, targets, toast: (0.0, 0.0), done: false });
+        st.active = Some(Active { seed: def.params.seed, name: def.name.clone(), base_torque: 0.0, damage_start, damage: 0.0, resets: 0, targets, toast: (0.0, 0.0), done: false, names, online: false, counts: true });
         st.pending = Some(cfg.clone());
         Some(cfg)
     })
+}
+
+/// An online championship stage is about to load (online.rs `take_config`): `seat` is my
+/// season driver index (None = a guest driving along). The car starts with my damage, the HUD
+/// races the rivals' times for the server's course car time.
+pub fn start_online_stage(ch: &rally_net::OnlineChamp, link: &rally_net::ChampLink, seat: Option<usize>) {
+    let season = &ch.season;
+    let (r, k) = (link.rally as usize, link.stage as usize);
+    let Some(def) = season.rallies.get(r).and_then(|ra| ra.stages.get(k)) else { return };
+    let counts = seat.is_some_and(|h| season.results.get(r).is_some_and(|res| res.retired.get(h).is_some_and(|x| x.is_none())));
+    let damage_start = match seat {
+        Some(h) if counts => season.damage_of(h),
+        _ => 0.0,
+    };
+    let targets = season.stage_targets_at(r, k, link.reference);
+    let names = season.drivers.iter().map(|d| d.name.clone()).collect();
+    STATE.with(|s| {
+        s.borrow_mut().active = Some(Active { seed: def.params.seed, name: def.name.clone(), base_torque: 0.0, damage_start, damage: 0.0, resets: 0, targets, toast: (0.0, 0.0), done: false, names, online: true, counts });
+    });
+}
+
+/// Online championship stage: (penalty seconds, damage taken) to send with my finish; None
+/// when this race isn't one (or my run doesn't count)
+pub fn online_report() -> Option<(f32, f32)> {
+    STATE.with(|s| s.borrow().active.as_ref().filter(|a| a.online && a.counts).map(|a| (a.resets as f32 * RESET_PENALTY, a.damage)))
+}
+
+/// Forget an online stage (back in the lobby)
+pub fn clear_online() {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.active.as_ref().is_some_and(|a| a.online) {
+            st.active = None;
+        }
+    });
 }
 
 /// A stage config queued by `start_stage` (main.rs builds it instead of the setup screen's)
@@ -224,14 +270,14 @@ pub fn take_pending_config() -> Option<SessionConfig> {
     STATE.with(|s| s.borrow_mut().pending.take())
 }
 
-/// A championship stage is being driven
+/// A (local) championship stage is being driven
 pub fn running() -> bool {
-    STATE.with(|s| s.borrow().active.as_ref().is_some_and(|a| !a.done))
+    STATE.with(|s| s.borrow().active.as_ref().is_some_and(|a| !a.done && !a.online))
 }
 
-/// The stage just finished (its result is in the season)
+/// The (local) stage just finished (its result is in the season)
 pub fn finished() -> bool {
-    STATE.with(|s| s.borrow().active.as_ref().is_some_and(|a| a.done))
+    STATE.with(|s| s.borrow().active.as_ref().is_some_and(|a| a.done && !a.online))
 }
 
 /// Forget the stage (back in the menus)
@@ -296,7 +342,7 @@ pub fn frame(sess: &mut RaceSession) {
     }
     STATE.with(|s| {
         let mut st = s.borrow_mut();
-        let Some(a) = st.active.as_mut().filter(|a| !a.done) else { return };
+        let Some(a) = st.active.as_mut().filter(|a| !a.done && a.counts) else { return };
         if hit > 0.0 || resets > 0 {
             a.damage = (a.damage + hit).min(DAMAGE_LIMIT);
             a.resets += resets;
@@ -313,6 +359,10 @@ pub fn frame(sess: &mut RaceSession) {
         }
         if let Some(time) = finish {
             a.done = true;
+            if a.online {
+                // the server scores it (online.rs sends `online_report` with the finish)
+                return;
+            }
             let pen = a.resets as f32 * RESET_PENALTY;
             let dmg = a.damage;
             if let Some(c) = st.champ.as_mut() {
@@ -332,12 +382,19 @@ pub fn hud_chips(sess: &RaceSession, x: f32, y: &mut f32, w: f32, k: f32) {
     let car = sess.players[0].car;
     let r = &sess.world.race.racers[car];
     let clock = r.finish_time.unwrap_or(sess.world.race.clock);
-    let names: Vec<String> = season().map(|c| c.drivers.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
     STATE.with(|s| {
         let st = s.borrow();
         let Some(a) = st.active.as_ref() else { return };
+        let names = &a.names;
         let pen = a.resets as f32 * RESET_PENALTY;
         let hh = 32.0 * k;
+        if !a.counts {
+            // online, already out of this rally: the run is just for fun
+            rounded_rect(x, *y, w, hh, hh * 0.5, with_alpha(mix(CREAM, LAVENDER, 0.5), 0.95));
+            text("Out of the rally: for fun", x + 14.0 * k, mid_baseline(*y + hh * 0.5, 15.0 * k), 15.0 * k, INK);
+            *y += hh + 8.0 * k;
+            return;
+        }
         // the next rival you can still beat (fastest first)
         let now = clock + pen;
         let beaten = a.targets.iter().filter(|(_, t)| *t < now).count();

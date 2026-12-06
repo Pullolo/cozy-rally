@@ -18,6 +18,7 @@ mod input;
 mod models;
 mod night;
 mod online;
+mod online_champ;
 mod pacenotes_hud;
 mod platform;
 mod touch;
@@ -138,13 +139,18 @@ struct Setup {
     /// Online event race: the leader's fireworks message for everyone (and its field state)
     event_msg: String,
     event_msg_edit: Option<u8>,
+    /// Online championship (discipline 3): tier index and season length (ONLINE_RALLIES index)
+    champ_tier: usize,
+    champ_len: usize,
+    /// The season's car everyone drives
+    champ_car: usize,
 }
 
 const DIFFICULTY: [(&str, f32); 3] = [("Chill", 0.35), ("Normal", 0.7), ("Spicy", 1.0)];
 const ASSISTS: [(&str, f32); 4] = [("Cozy", 1.3), ("Normal", 1.0), ("Sport", 0.55), ("Sim", 0.0)];
 const LENGTHS: [&str; 3] = ["Short", "Medium", "Long"];
 const CIRCUIT_SIZES: [&str; 4] = ["Sprint", "Grand Prix", "Ring", "Nordring"];
-const DISCIPLINES: [&str; 3] = ["Rally", "Circuit", "Event"];
+const DISCIPLINES: [&str; 4] = ["Rally", "Circuit", "Event", "Championship"];
 /// Sensible lap counts per circuit size
 const CIRCUIT_LAPS: [u32; 4] = [5, 3, 1, 1];
 const SURFACES: [&str; 5] = ["Biome default", "Gravel", "Tarmac", "Snow", "Mixed"];
@@ -195,6 +201,16 @@ impl Setup {
         self.discipline == 2
     }
 
+    /// Online championship (the leader's fourth discipline)
+    fn is_champ(&self) -> bool {
+        self.discipline == 3
+    }
+
+    /// Rallies in the online championship being set up
+    fn champ_rallies(&self) -> usize {
+        rally_core::championship::ONLINE_RALLIES[self.champ_len.min(rally_core::championship::ONLINE_RALLIES.len() - 1)]
+    }
+
     /// Event races the online leader can pick: today's event first, then every special
     fn event_choices() -> Vec<rally_core::special::SpecialDef> {
         let mut v = vec![rally_core::special::daily(rally_core::special::today())];
@@ -240,7 +256,7 @@ impl Setup {
 
     /// Rally stage from A to B (instead of a loop raced over laps)
     fn is_stage(&self) -> bool {
-        self.is_event() || !self.is_circuit() && self.route == 1
+        self.is_event() || self.is_champ() || !self.is_circuit() && self.route == 1
     }
 
     /// Laps actually raced: a stage is one run from A to B
@@ -292,6 +308,19 @@ impl Setup {
 
     /// What the online race will be (leader's choice in the setup screen)
     fn online_settings(&self, contact: bool) -> rally_net::RaceSettings {
+        if self.is_champ() {
+            // a championship: its stages come from the season (track and laps unused)
+            let car = if self.allowed_cars().contains(&self.champ_car) { self.champ_car } else { rally_core::campaign_run::REFERENCE_CAR as usize };
+            return rally_net::RaceSettings {
+                track: TrackParams::default(),
+                laps: 1,
+                contact,
+                assists: self.online_assists.checked_sub(1).map(|i| i as u8),
+                same_car: Some(car as u8),
+                message: None,
+                champ: Some(rally_net::ChampSetup { tier: self.champ_tier.min(2) as u8, rallies: self.champ_rallies() as u8 }),
+            };
+        }
         // online races are always races (the Mode row is hidden there)
         rally_net::RaceSettings {
             track: self.track_params(),
@@ -300,6 +329,7 @@ impl Setup {
             assists: self.online_assists.checked_sub(1).map(|i| i as u8),
             same_car: self.online_car.filter(|c| self.allowed_cars().contains(c)).map(|c| c as u8),
             message: if self.is_event() { Some(crate::dotfont::sanitize(&self.event_msg, crate::special_screens::MESSAGE_MAX)).filter(|m| !m.is_empty()) } else { None },
+            champ: None,
         }
     }
 
@@ -388,6 +418,11 @@ struct TestHooks {
     after_load: Option<String>,
     /// COZY_SPECTATE=1: online results start watching the race by themselves (once)
     spectate: bool,
+    /// COZY_ONLINE_AUTO=1: online results go back to the lobby once official, championship
+    /// views continue by themselves and the leader starts each stage
+    online_auto: bool,
+    /// COZY_TURBO=<k>: k simulation steps per frame while the autopilot drives
+    turbo: u32,
 }
 
 impl TestHooks {
@@ -402,6 +437,8 @@ impl TestHooks {
             no_hud: get("COZY_NO_HUD").is_some(),
             after_load: None,
             spectate: get("COZY_SPECTATE").is_some(),
+            online_auto: get("COZY_ONLINE_AUTO").is_some(),
+            turbo: get("COZY_TURBO").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 20),
         }
     }
 }
@@ -456,6 +493,8 @@ struct App {
     title_page_t: f32,
     /// Online races (connection, lobby, the running online race)
     online: online::Online,
+    /// Online championship screens (the Online screen while the server runs one)
+    oc: online_champ::OcState,
     /// Map of the track the setup screen's options will build
     preview: track_preview::TrackPreview,
     /// The next race is a rerun of the last one, exactly as it was set up (Restart / Race again)
@@ -499,6 +538,7 @@ impl App {
             // leaving an online race for a menu: tell the server
             self.online.leave_race();
             self.end_session();
+            championship_mode::clear_online();
         }
         if matches!(s, Screen::Title | Screen::Setup) {
             self.camp.active = None;
@@ -1060,7 +1100,10 @@ impl App {
         let h = sh - 2.0 * margin;
         panel(x, y, w, h);
         let tt = !online && self.setup.mode() == gameplay::GameMode::TimeTrial; // [gameplay] no opponents in time trial
-        let title = if online {
+        let champ = online && self.setup.is_champ();
+        let title = if champ {
+            "Online championship"
+        } else if online {
             "Online race setup"
         } else if tt {
             if self.setup.split { "Split-screen time trial" } else { "Time trial" }
@@ -1070,20 +1113,21 @@ impl App {
             "Solo race"
         };
         text(title, x + 26.0 * s, y + 50.0 * s, 38.0 * s, INK);
-        if !online && self.setup.is_event() {
-            // event races have their own screen in solo play
+        if !online && (self.setup.is_event() || self.setup.is_champ()) {
+            // event races and championships have their own screens in solo play
             self.setup.discipline = 0;
         }
         let circuit = self.setup.is_circuit();
         let event = self.setup.is_event();
+        let champ = self.setup.is_champ();
         let named = self.setup.named_circuit();
         let stage = self.setup.is_stage();
-        // track column: Discipline + (rally: 6 rows | random circuit: 5 rows | named circuit: 1 row | event: 2 rows)
-        let track_rows = 1 + if event { 2 } else if circuit { if named.is_some() { 1 } else { 5 } } else { 6 };
+        // track column: Discipline + (rally: 6 rows | random circuit: 5 rows | named circuit: 1 row | event / championship: 2 rows)
+        let track_rows = 1 + if event || champ { 2 } else if circuit { if named.is_some() { 1 } else { 5 } } else { 6 };
         // race column: [Mode] [Laps] (online: Collisions, Assists, Car | solo: [Opponents, AI mood], Assists) Time, Weather
         let laps_row = if stage { 0 } else { 1 };
-        // (events set their own time and weather)
-        let race_rows = if online { laps_row + 3 + if event { 0 } else { 2 } } else { 1 + laps_row + if tt { 0 } else { 2 } + 1 + 2 };
+        // (events and championships set their own time and weather)
+        let race_rows = if online { laps_row + 3 + if event || champ { 0 } else { 2 } } else { 1 + laps_row + if tt { 0 } else { 2 } + 1 + 2 };
         let rows = car_rows * 2 + race_rows + track_rows + 2;
         self.focus.begin(rows);
         let gap = 22.0 * s;
@@ -1153,14 +1197,25 @@ impl App {
             let d = selector(&mut self.focus, "Assists", an, ax, ay, cw, rh, LAVENDER);
             self.setup.online_assists = wrap(self.setup.online_assists, d, ASSISTS.len() + 1);
             ay += step;
-            // Car: free choice, or everyone in the same car (a spec race)
             let allowed = self.setup.allowed_cars();
-            let cur = self.setup.online_car.filter(|c| allowed.contains(c));
-            let d = selector(&mut self.focus, "Car", cur.map_or("Free choice", |c| specs[c].name), ax, ay, cw, rh, PEACH);
-            if d != 0 {
-                let i = cur.and_then(|c| allowed.iter().position(|a| *a == c)).map_or(0, |i| i + 1);
-                let n = wrap(i, d, allowed.len() + 1);
-                self.setup.online_car = if n == 0 { None } else { Some(allowed[n - 1]) };
+            if champ {
+                // a championship: one car for everyone all season (the rivals' times are set
+                // by the course car in it)
+                if !allowed.contains(&self.setup.champ_car) {
+                    self.setup.champ_car = allowed[0];
+                }
+                let pos = allowed.iter().position(|c| *c == self.setup.champ_car).unwrap_or(0);
+                let d = selector(&mut self.focus, "Car", specs[self.setup.champ_car].name, ax, ay, cw, rh, PEACH);
+                self.setup.champ_car = allowed[wrap(pos, d, allowed.len())];
+            } else {
+                // Car: free choice, or everyone in the same car (a spec race)
+                let cur = self.setup.online_car.filter(|c| allowed.contains(c));
+                let d = selector(&mut self.focus, "Car", cur.map_or("Free choice", |c| specs[c].name), ax, ay, cw, rh, PEACH);
+                if d != 0 {
+                    let i = cur.and_then(|c| allowed.iter().position(|a| *a == c)).map_or(0, |i| i + 1);
+                    let n = wrap(i, d, allowed.len() + 1);
+                    self.setup.online_car = if n == 0 { None } else { Some(allowed[n - 1]) };
+                }
             }
             ay += step;
         } else {
@@ -1182,7 +1237,7 @@ impl App {
             }
             ay += step;
         }
-        if !event {
+        if !event && !champ {
             let d = selector(&mut self.focus, "Time", if self.setup.night { "Night" } else { "Day" }, ax, ay, cw, rh, LAVENDER);
             if d != 0 {
                 self.setup.night = !self.setup.night;
@@ -1195,11 +1250,15 @@ impl App {
         }
         if online {
             // how the online flow goes on from here
-            let hints = [
-                if self.setup.online_car.is_some() { "Everyone drives the car set above; paint is free." } else { "Everyone picks their own car in the lobby." },
-                "\"Set race\" shows it to everyone in the lobby.",
-                "You start the race from the lobby once all are ready.",
-            ];
+            let hints = if champ {
+                ["Everyone drives the car set above; paint is free.", "\"Set championship\" shows it to everyone in the lobby.", "Everyone in the lobby when it starts gets a seat."]
+            } else {
+                [
+                    if self.setup.online_car.is_some() { "Everyone drives the car set above; paint is free." } else { "Everyone picks their own car in the lobby." },
+                    "\"Set race\" shows it to everyone in the lobby.",
+                    "You start the race from the lobby once all are ready.",
+                ]
+            };
             for (i, l) in hints.iter().enumerate() {
                 let fs = (16.0 * s).min((cw - 8.0 * s) / text_size(l, 16.0 * s).x.max(1.0) * 16.0 * s);
                 text(l, ax + 4.0 * s, ay + step + 24.0 * s + i as f32 * 24.0 * s, fs, INK_SOFT);
@@ -1209,8 +1268,9 @@ impl App {
         let mut by = top;
         section("Track", bx, by);
         by += head_h;
-        // online: Rally / Circuit / Event; solo: Rally / Circuit (events have their own screen)
-        let n_disc = if online { 3 } else { 2 };
+        // online: Rally / Circuit / Event / Championship; solo: Rally / Circuit (events and the
+        // championship have their own screens)
+        let n_disc = if online { 4 } else { 2 };
         let d = selector(&mut self.focus, "Discipline", DISCIPLINES[self.setup.discipline.min(n_disc - 1)], bx, by, cw, rh, SKY);
         if d != 0 {
             self.setup.discipline = wrap(self.setup.discipline.min(n_disc - 1), d, n_disc);
@@ -1219,7 +1279,17 @@ impl App {
             return;
         }
         by += step;
-        if event {
+        if champ {
+            let tiers = rally_core::championship::Tier::ALL;
+            let d = selector(&mut self.focus, "Tier", tiers[self.setup.champ_tier.min(2)].name(), bx, by, cw, rh, PEACH);
+            self.setup.champ_tier = wrap(self.setup.champ_tier.min(2), d, tiers.len());
+            by += step;
+            let lens = rally_core::championship::ONLINE_RALLIES;
+            let n = self.setup.champ_rallies();
+            let d = selector(&mut self.focus, "Length", &format!("{} ({n} rallies)", ["Short", "Medium", "Long"][self.setup.champ_len.min(2)]), bx, by, cw, rh, MINT);
+            self.setup.champ_len = wrap(self.setup.champ_len.min(lens.len() - 1), d, lens.len());
+            by += step;
+        } else if event {
             let all = Setup::event_choices();
             let cur = self.setup.event.min(all.len() - 1);
             let label = if cur == 0 { format!("Today: {}", all[0].name()) } else { all[cur].name().to_string() };
@@ -1297,9 +1367,10 @@ impl App {
             }
             by += step;
         }
-        // the track the options build (background preview: map in the card / on the right)
+        // the track the options build (background preview: map in the card / on the right;
+        // a championship's stages come from its season)
         let params = self.setup.track_params();
-        let preview = self.preview.get(&params);
+        let preview = if champ { None } else { self.preview.get(&params) };
         // a little track card under the track options: what you'll get
         let card_h = (ay + step - by).min(if named.is_some() { 190.0 } else { 130.0 } * s);
         if card_h > 60.0 * s {
@@ -1329,6 +1400,11 @@ impl App {
             };
             let laps = self.setup.laps_now();
             let (title, line, blurb) = match (circuit, &named) {
+                _ if champ => {
+                    let n = self.setup.champ_rallies();
+                    let tier = rally_core::championship::Tier::ALL[self.setup.champ_tier.min(2)];
+                    (format!("{n} rallies, {} stages", 2 + 3 * (n - 1)), format!("{} tier  -  rivals fill the field  -  {}", tier.name(), opp), Some(tier.blurb().to_string()))
+                }
                 _ if event => {
                     let d = self.setup.event_def();
                     (d.name().to_string(), format!("Event race  -  {:.1} km  -  {}", d.stage.distance_km(), opp), Some(d.stage.blurb.clone()))
@@ -1365,7 +1441,7 @@ impl App {
         // --- buttons (online: the leader only sets the race; the lobby starts it)
         let btn_y = y + h - button_h - 22.0 * s;
         let back = button_back(&mut self.focus, "Back", ax, btn_y, cw, button_h, CREAM);
-        let go = button(&mut self.focus, if online { "Set race" } else { "Start!" }, bx, btn_y, cw, button_h, PEACH);
+        let go = button(&mut self.focus, if online && champ { "Set championship" } else if online { "Set race" } else { "Start!" }, bx, btn_y, cw, button_h, PEACH);
         if back || (self.focus.back && self.setup.event_msg_edit.is_none()) {
             if self.focus.back {
                 audio::ui_sound(audio::UiSound::Back);
@@ -1377,8 +1453,12 @@ impl App {
         if go {
             let su = &self.setup;
             let (a, dsc, c, cs, car, circ, route, slen, wx) = (su.assists, su.discipline, su.circuit, su.circuit_size, su.cars[0], su.is_circuit(), su.route, su.stage_len, su.weather);
+            let champ_car = su.champ_car;
             settings::update(|st| {
                 st.discipline = dsc.min(1);
+                if dsc == 3 {
+                    st.car_rally = champ_car;
+                }
                 st.circuit = c;
                 st.circuit_size = cs;
                 st.rally_route = route;
@@ -1409,6 +1489,13 @@ impl App {
         // --- online: the big map of the chosen track on the right
         let px0 = x + w + margin;
         let pw = sw - px0 - margin;
+        if online && champ {
+            if pw >= 180.0 * s {
+                let px = px0 + (1.0 - appear) * 60.0 * s;
+                online_champ::setup_panel(px, y, pw, h, self.setup.champ_rallies(), self.setup.champ_tier);
+            }
+            return;
+        }
         if online {
             if pw >= 180.0 * s {
                 let px = px0 + (1.0 - appear) * 60.0 * s;
@@ -1514,10 +1601,10 @@ impl App {
             return None;
         }
         let sess = self.session.as_ref()?;
-        let why = if matches!(sess.config.mode, gameplay::GameMode::Campaign | gameplay::GameMode::Championship) {
-            "kept for this run"
-        } else if sess.config.online.as_ref().is_some_and(|g| g.assists_fixed) {
+        let why = if sess.config.online.as_ref().is_some_and(|g| g.assists_fixed) {
             "race rules"
+        } else if matches!(sess.config.mode, gameplay::GameMode::Campaign | gameplay::GameMode::Championship) {
+            "kept for this run"
         } else {
             return None;
         };
@@ -1746,6 +1833,14 @@ impl App {
                 sess.world.set_input(j, inp);
             }
         }
+        // test hook COZY_TURBO=<k>: the autopilot drives k steps per frame (long online playtests)
+        if self.hooks.autoplay && self.hooks.turbo > 1 && !sess.paused && !sess.hold {
+            for _ in 1..self.hooks.turbo {
+                let i = sess.players[0].car;
+                let t = self.autopilots[0].drive(&sess.world.cars[i], &sess.world.track, dt);
+                sess.update(dt, Some(t));
+            }
+        }
         self.online.pre_update(sess, dt);
         sess.update(dt, touch);
         self.online.post_update(sess, dt);
@@ -1870,6 +1965,12 @@ impl App {
 
     fn online_screen(&mut self) {
         self.menu_backdrop();
+        // the server runs a championship: its hub and result screens instead of the lobby
+        if self.online.champ().is_some() {
+            self.online_champ_screen();
+            return;
+        }
+        self.oc.view = online_champ::OcView::Hub;
         // the lobby offers the cars of the race's discipline (rally cars until a race is picked)
         let circuit = self.online.client.as_ref().and_then(|c| c.settings.as_ref()).map(|st| st.track.discipline == rally_core::track::Discipline::Circuit).unwrap_or(self.setup.is_circuit());
         let want = if circuit { rally_core::vehicle::CarClass::Circuit } else { rally_core::vehicle::CarClass::Rally };
@@ -2030,8 +2131,12 @@ impl App {
         // title
         let ty = 56.0 * s;
         let title_k = pop(t * 1.2);
+        // online championship stages: the places among friends aren't the stage result (the
+        // rivals' times are on the next screen)
+        let champ_stage = sess.config.online.as_ref().is_some_and(|g| g.champ.is_some());
         let headline = match order.iter().position(|c| local.contains(c)) {
             _ if local_dnf => "Did not finish",
+            _ if champ_stage => "Stage complete",
             Some(0) => "You win!",
             Some(1) | Some(2) => "On the podium!",
             _ => "Race complete",
@@ -2157,16 +2262,21 @@ impl App {
             };
             let fs = (16.0 * s).min(tw / text_size(&status, 16.0 * s).x.max(1.0) * 16.0 * s);
             text_outlined(&status, tx, by - 10.0 * s, fs, CREAM);
-            let (mut watch, lobby);
+            let (mut watch, mut lobby);
+            let back_label = if champ_stage { "Stage results" } else { "Back to lobby" };
             if racing.is_empty() {
                 self.focus.begin(1);
                 watch = false;
-                lobby = button(&mut self.focus, "Back to lobby", tx, by, tw, bh, MINT);
+                lobby = button(&mut self.focus, back_label, tx, by, tw, bh, MINT);
             } else {
                 let half = (tw - 16.0 * s) * 0.5;
                 self.focus.begin(2);
                 watch = button(&mut self.focus, "Watch the race", tx, by, half, bh, SKY);
-                lobby = button(&mut self.focus, "Back to lobby", tx + half + 16.0 * s, by, half, bh, MINT);
+                lobby = button(&mut self.focus, back_label, tx + half + 16.0 * s, by, half, bh, MINT);
+            }
+            // test hook COZY_ONLINE_AUTO: back to the lobby once the times are official
+            if self.hooks.online_auto && official && t > 3.0 {
+                lobby = true;
             }
             if !racing.is_empty() && self.hooks.spectate {
                 self.hooks.spectate = false;
@@ -2357,7 +2467,7 @@ async fn main() {
     let mut app = App {
         gpu: Gpu::new(),
         screen: Screen::Title,
-        setup: Setup { split: hooks.split, cars: [2, 1], paints: [0, 1], biome: 0, length: 1, seed: random_seed(), laps: 3, opponents: 3, difficulty: 1, assists: st.assists.min(ASSISTS.len() - 1), surface_mode: 0, track_difficulty: 1, mode: 0, discipline: st.discipline.min(1), circuit: st.circuit.min(rally_core::circuits::circuits().len()), circuit_size: st.circuit_size.min(3), night: false, route: st.rally_route.min(1), stage_len: st.stage_len.min(STAGE_KM.len() - 1), weather: st.weather.min(WEATHERS.len() - 1), online_assists: 0, online_car: None, event: 0, event_msg: settings::load_message(), event_msg_edit: None },
+        setup: Setup { split: hooks.split, cars: [2, 1], paints: [0, 1], biome: 0, length: 1, seed: random_seed(), laps: 3, opponents: 3, difficulty: 1, assists: st.assists.min(ASSISTS.len() - 1), surface_mode: 0, track_difficulty: 1, mode: 0, discipline: st.discipline.min(1), circuit: st.circuit.min(rally_core::circuits::circuits().len()), circuit_size: st.circuit_size.min(3), night: false, route: st.rally_route.min(1), stage_len: st.stage_len.min(STAGE_KM.len() - 1), weather: st.weather.min(WEATHERS.len() - 1), online_assists: 0, online_car: None, event: 0, event_msg: settings::load_message(), event_msg_edit: None, champ_tier: 0, champ_len: 1, champ_car: st.car_rally },
         session: None,
         hud: None,
         focus: Focus::default(),
@@ -2381,6 +2491,7 @@ async fn main() {
         pointer_seen: 0.0,
         camp: campaign_screens::CampState::new(),
         champ: championship_screens::ChampState::new(),
+        oc: online_champ::OcState::default(),
         title_page: TitlePage::Main,
         title_page_t: 0.0,
         online: online::Online::new(),
@@ -2402,6 +2513,10 @@ async fn main() {
     // COZY_DISCIPLINE=event: the online leader's setup on an event race (with COZY_SCREEN=online_setup)
     if std::env::var("COZY_DISCIPLINE").is_ok_and(|v| v.eq_ignore_ascii_case("event")) {
         app.setup.discipline = 2;
+    }
+    // COZY_DISCIPLINE=championship: the online leader's setup on an online championship
+    if std::env::var("COZY_DISCIPLINE").is_ok_and(|v| v.eq_ignore_ascii_case("championship")) {
+        app.setup.discipline = 3;
     }
     if let Ok(id) = std::env::var("COZY_CIRCUIT") {
         if let Some(i) = rally_core::circuits::circuits().iter().position(|c| c.id == id) {
@@ -2525,6 +2640,13 @@ async fn main() {
                     app.setup.discipline = 2;
                     app.setup.event = e;
                     app.setup.event_msg = std::env::var("COZY_ONLINE_MSG").unwrap_or_default();
+                }
+                // COZY_ONLINE_CHAMP=<rallies>: an online championship instead (2, 3 or 4 rallies;
+                // COZY_CHAMP_TIER=<0..2>); COZY_ONLINE_AUTO=1 then starts every stage
+                if let Some(n) = std::env::var("COZY_ONLINE_CHAMP").ok().and_then(|v| v.parse::<usize>().ok()) {
+                    app.setup.discipline = 3;
+                    app.setup.champ_len = rally_core::championship::ONLINE_RALLIES.iter().position(|&r| r == n).unwrap_or(0);
+                    app.setup.champ_tier = std::env::var("COZY_CHAMP_TIER").ok().and_then(|v| v.parse().ok()).unwrap_or(0usize).min(2);
                 }
                 let mut rs = app.setup.online_settings(false);
                 rs.laps = 1;

@@ -69,7 +69,14 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                engine power (power_left); at DAMAGE_LIMIT you retire from the rally (0 points),
                service after the mid-rally stage repairs part, the car is fixed between rallies.
                Points 25-18-15-...-1 + Power Stage 5-4-3-2-1; tiers Junior / Pro / Legend
-               (Tier::next: promotion / relegation). Saved as JSON (Championship / Career)
+               (Tier::next: promotion / relegation). Saved as JSON (Championship / Career).
+               Online championships (`Championship::new_online`, `Shape::Online`): 2-4 shorter
+               rallies (2 stages in the first, 3 after; ONLINE_RALLIES), drivers 0..`humans`
+               are people (MAX_HUMANS 4, each with their own damage in `damages`), invented
+               rivals fill the field to 10; `finish_stage_online(&[HumanRun])` scores a stage
+               for everyone (a DNF or a wrecked car retires that person from the rally; if all
+               are out the rest of the rally is simulated). Local seasons are unchanged and old
+               saves load (serde defaults)
   special.rs   event races ("specials", UI: Event races): SpecialDef = a campaign StageDef +
                look, car dressing, set pieces (church, wedding gates, oak avenues) and
                checkpoint moments (landmark postcards, finish fireworks). TrackParams::special
@@ -100,12 +107,21 @@ crates/rally_net/    online multiplayer (no graphics; depends on rally_core)
   protocol.rs  ClientMsg / ServerMsg, PROTOCOL_VERSION (bump on any layout change), DEFAULT_PORT 27420
   conn.rs      non-blocking framed TCP (u32 LE length + bincode); UdpMsg datagrams carry the
                30 Hz snapshots on the same port (token-authenticated, TCP fallback)
-  server.rs    lobby, leader, synchronised start (Loaded -> Go), snapshot relay, official results
+  server.rs    lobby, leader, synchronised start (Loaded -> Go), snapshot relay, official results;
+               online championships (protocol 14): the leader's RaceSettings::champ starts one,
+               the server owns the season (OnlineChamp: seats, standings, `serial` per scored
+               stage, sent to all as ServerMsg::Champ), times the next stage with its course car
+               off-thread (the rivals' yardstick; `quick_reference` in tests), runs each stage as
+               an ordinary race (RaceStart::champ = ChampLink: seat per grid entry) and scores it
+               from Finished times + ClientMsg::ChampReport (penalty, damage). A dropped person's
+               seat waits (rejoin with the same name), late joiners drive as guests, EndChamp
+               (leader) closes it
   client.rs    NetClient used by the game (background connect, poll per frame)
   sync.rs      remote cars: simulated locally with the owner's inputs, softly corrected toward
                the owner's snapshot extrapolated by latency (snap beyond 8 m)
   bin/rally_server.rs  the self-hostable server
-  tests/       lobby_race.rs (real sockets, full flow), remote_sync.rs (correction error vs latency)
+  tests/       lobby_race.rs (real sockets, full flow), remote_sync.rs (correction error vs latency),
+               championship.rs (a whole online season: real course car, drop + rejoin, a guest)
 crates/rally_game/   macroquad app
   render/gpu.rs    miniquad pipelines (opaque / alpha / overlay), lit+fogged vertex-colour shader,
                    static GpuMesh with frustum culling, stream buffer for dynamic geometry
@@ -142,6 +158,15 @@ crates/rally_game/   macroquad app
                    assists, tier; warns about an unfinished season), stage intro (reference run
                    timed off-thread), stage result over the orbiting car, rally result (points,
                    movement), season end (promotion). Pause menu: "Retire from rally" (confirmed)
+  online_champ.rs  the Online screen while the server runs a championship: hub (calendar, next
+                   stage + course car, your car, seats, standings with the rally gaps; the
+                   leader starts stages, the others say ready, paint is free), then after each
+                   stage (`serial` > `Online::champ_seen`) the stage result, rally result and
+                   season end, reusing championship_screens' `stage_result_view` /
+                   `rally_result_view` for your seat. In the race, championship_mode runs the
+                   stage with `start_online_stage` (your damage, rival targets from the server's
+                   course car time) and online.rs sends `online_report` before Finished; the
+                   pause menu's "Retire from rally" leaves the race (= a DNF)
   special_mode.rs  event races at run time: wedding gates (ribbon drawn live, penalty in the
                    time, also online), car dressing (models/dressing.rs: ribbons, JUST MARRIED
                    sign, tin cans), landmark postcards (an inset viewport in draw_3d) and the
@@ -202,6 +227,11 @@ Other env hooks: `COZY_SPLIT=1` (2 players), `COZY_NO_HUD=1` (clean frames for s
 `COZY_ROUTE=stage|loop` + `COZY_STAGE_LEN=0..2` (quick-race rally route), `COZY_ONLINE_PICK=1` (the
 `COZY_ONLINE_LEAD` leader only sets the race), `COZY_ONLINE_RULES=1` (that race: Sim assists, same car),
 `COZY_SPECTATE=1` (online results start watching the friends still racing),
+`COZY_ONLINE_CHAMP=<2|3|4>` (+ `COZY_CHAMP_TIER=0..2`: the `COZY_ONLINE_LEAD` leader starts an online
+championship of that many rallies), `COZY_ONLINE_AUTO=1` (online results go back once official,
+championship views continue by themselves, the leader starts every stage once the course car is back and
+`COZY_ONLINE_LEAD` players are in, the others are ready), `COZY_TURBO=<k>` (with `COZY_AUTOPLAY`: k
+simulation steps per frame), `COZY_DISCIPLINE=championship` (with `COZY_SCREEN=online_setup`),
 `COZY_TITLE_PAGE=single|multi` (title menu page), `COZY_SCREEN=championship` (+ `COZY_CHAMP_SIM=<n>` settles the next n stages with made-up times (`r<k>`: until k rallies are done; `COZY_CHAMP_SIM_FAST=1`: you win them),
 `COZY_CHAMP_TIER=0..2` for a new season, `COZY_CHAMP_VIEW=new|confirm|intro|rally|season|stage|stage_result|pause|retire`, `COZY_CHAMP_ANIM_T=<s>` holds the rally result animation at that moment),
 `COZY_SCREEN=specials` (Event races), `COZY_CAMPAIGN_STAGE=sp-church-run` (+ `COZY_SCREEN=stage`) runs

@@ -56,7 +56,7 @@ pub struct ChampState {
     driven: (usize, usize),
     /// Rally result animation: which rally it plays for, its clock, skipped, and the sounds
     /// already played (last tally value, events bitmask, your place on the rolling table)
-    rr_for: Option<usize>,
+    rr_for: Option<(u64, usize)>,
     rr_t: f32,
     rr_skip: bool,
     rr_shown: u32,
@@ -143,7 +143,7 @@ impl ChampState {
 
 // ---------------------------------------------------------------- drawing helpers
 
-fn biome_tint(b: Biome) -> Color {
+pub(crate) fn biome_tint(b: Biome) -> Color {
     match b {
         Biome::Meadow | Biome::Forest | Biome::Philippines | Biome::RiceTerraces => MINT,
         Biome::Autumn | Biome::CottonSavanna => PEACH,
@@ -153,27 +153,36 @@ fn biome_tint(b: Biome) -> Color {
     }
 }
 
-fn surname(name: &str) -> &str {
+pub(crate) fn surname(name: &str) -> &str {
     name.split(' ').next_back().unwrap_or(name)
 }
 
-fn gap(t: f32) -> String {
+pub(crate) fn gap(t: f32) -> String {
     if t < 60.0 { format!("+{:.1}", t) } else { format!("+{}", format_time(t)) }
 }
 
-/// One table row: place, name (+ nation), right-hand value(s). `me` highlights it.
+/// One table row: place, name (+ nation), right-hand value(s). `me` highlights it; `dot`
+/// marks a friend (online: their paint)
 #[allow(clippy::too_many_arguments)]
-fn table_row(x: f32, y: f32, w: f32, h: f32, place: &str, name: &str, nation: &str, right: &str, right2: &str, me: bool, dim: bool) {
+pub(crate) fn table_row(x: f32, y: f32, w: f32, h: f32, place: &str, name: &str, nation: &str, right: &str, right2: &str, me: bool, dim: bool, dot: Option<Color>) {
     let s = scale();
     if me {
         rounded_rect(x, y, w, h, h * 0.5, with_alpha(BUTTER, 0.75));
+    } else if dot.is_some() {
+        rounded_rect(x, y, w, h, h * 0.5, with_alpha(mix(CREAM, SKY, 0.45), 0.55));
     }
     let ink = if dim { INK_SOFT } else { INK };
     let size = (h * 0.5).min(18.0 * s);
     text_right(place, x + 34.0 * s, mid_baseline(y + h * 0.5, size), size, INK_SOFT);
-    text(name, x + 46.0 * s, mid_baseline(y + h * 0.5, size), size, ink);
+    let name_x = if let Some(col) = dot {
+        circle(x + 44.0 * s, y + h * 0.5, 4.5 * s, col);
+        x + 54.0 * s
+    } else {
+        x + 46.0 * s
+    };
+    text(name, name_x, mid_baseline(y + h * 0.5, size), size, ink);
     if !nation.is_empty() {
-        let nx = x + 52.0 * s + text_size(name, size).x;
+        let nx = name_x + 6.0 * s + text_size(name, size).x;
         text(nation, nx, mid_baseline(y + h * 0.5, size * 0.75), size * 0.75, INK_SOFT);
     }
     let r2w = if right2.is_empty() { 0.0 } else { 70.0 * s };
@@ -183,8 +192,13 @@ fn table_row(x: f32, y: f32, w: f32, h: f32, place: &str, name: &str, nation: &s
     }
 }
 
+/// The friend dot of driver `i` (online seasons: people in their paint)
+pub(crate) fn dot_of(c: &Championship, i: usize) -> Option<Color> {
+    (c.humans > 1 && c.is_human(i)).then(|| rgb3(crate::models::PAINTS[c.drivers[i].paint as usize % crate::models::PAINTS.len()]))
+}
+
 /// Rows to show of a list of `n` where `me` sits: the top `top`, plus `me` if below
-fn rows_with_me(order: &[usize], me: usize, top: usize) -> Vec<(usize, usize)> {
+pub(crate) fn rows_with_me(order: &[usize], me: usize, top: usize) -> Vec<(usize, usize)> {
     let mut v: Vec<(usize, usize)> = order.iter().copied().enumerate().take(top).collect();
     if let Some(p) = order.iter().position(|i| *i == me) {
         if p >= top {
@@ -194,20 +208,21 @@ fn rows_with_me(order: &[usize], me: usize, top: usize) -> Vec<(usize, usize)> {
     v
 }
 
-fn damage_bar(x: f32, y: f32, w: f32, d: f32) {
+pub(crate) fn damage_bar(x: f32, y: f32, w: f32, d: f32) {
     let s = scale();
     let h = 14.0 * s;
     rounded_rect(x, y, w, h, h * 0.5, with_alpha(INK, 0.12));
     rounded_rect(x, y, (w * d.min(1.0)).max(h), h, h * 0.5, cm::damage_color(d));
 }
 
-fn plural(n: impl Into<u64>, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: impl Into<u64>, one: &str, many: &str) -> String {
     let n = n.into();
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Standings table (championship points), up to `rows` lines
-fn standings_table(c: &Championship, x: f32, y: f32, w: f32, rh: f32, rows: usize, before: Option<&[u32]>) {
+/// Standings table (championship points), up to `rows` lines; `me` (driver) highlighted
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn standings_table(c: &Championship, x: f32, y: f32, w: f32, rh: f32, rows: usize, before: Option<&[u32]>, me: usize) {
     let st = c.standings();
     let wins = c.wins();
     let order: Vec<usize> = st.iter().map(|(i, _)| *i).collect();
@@ -218,11 +233,11 @@ fn standings_table(c: &Championship, x: f32, y: f32, w: f32, rh: f32, rows: usiz
         v.iter().map(|(i, _)| *i).collect::<Vec<_>>()
     });
     let mut yy = y;
-    for (place, i) in rows_with_me(&order, PLAYER, rows) {
+    for (place, i) in rows_with_me(&order, me, rows) {
         let d = &c.drivers[i];
         let pts = st[place].1;
         let w2 = if wins[i] > 0 { format!("{}W", wins[i]) } else { String::new() };
-        table_row(x, yy, w, rh, &format!("{}", place + 1), &d.name, &d.nation, &plural(pts, "pt", "pts"), &w2, i == PLAYER, false);
+        table_row(x, yy, w, rh, &format!("{}", place + 1), &d.name, &d.nation, &plural(pts, "pt", "pts"), &w2, i == me, false, dot_of(c, i));
         // movement since the last rally
         if let Some(prev) = &prev_rank {
             if let Some(p0) = prev.iter().position(|j| *j == i) {
@@ -241,7 +256,7 @@ fn standings_table(c: &Championship, x: f32, y: f32, w: f32, rh: f32, rows: usiz
 }
 
 /// Seconds the championship table takes to roll to its new order
-const ROLL_TIME: f32 = 1.6;
+pub(crate) const ROLL_TIME: f32 = 1.6;
 
 /// When each part of the rally result animation happens (seconds since it opened)
 struct RallyTimeline {
@@ -302,7 +317,7 @@ impl RallyTimeline {
 }
 
 /// Place (0-based) of driver `i` in a points list (ties: lower index first)
-fn rank_of(points: &[u32], i: usize) -> usize {
+pub(crate) fn rank_of(points: &[u32], i: usize) -> usize {
     (0..points.len()).filter(|&j| points[j] > points[i] || (points[j] == points[i] && j < i)).count()
 }
 
@@ -310,7 +325,8 @@ fn rank_of(points: &[u32], i: usize) -> usize {
 /// counters tick up, rows slide to their new places, "+n" beside everyone who scored, arrows at
 /// the end. `roll` 0..1, `flash` lights your row (your points just landed). Returns your place
 /// (0-based) as shown right now.
-fn standings_roll(c: &Championship, x: f32, y: f32, w: f32, rh: f32, before: &[u32], roll: f32, flash: f32) -> usize {
+#[allow(clippy::too_many_arguments)]
+fn standings_roll(c: &Championship, x: f32, y: f32, w: f32, rh: f32, before: &[u32], roll: f32, flash: f32, me: usize) -> usize {
     let s = scale();
     let after = c.points();
     let wins = c.wins();
@@ -326,9 +342,9 @@ fn standings_roll(c: &Championship, x: f32, y: f32, w: f32, rh: f32, before: &[u
     let moving = |i: usize| rank_of(before, i) != place_after(i) && slide > 0.0 && slide < 1.0;
     // rows that stay first, then the ones changing places (each on its own strip, so they
     // pass cleanly), you last
-    let mut draw: Vec<usize> = (0..after.len()).filter(|i| *i != PLAYER && !moving(*i)).collect();
-    draw.extend((0..after.len()).filter(|i| *i != PLAYER && moving(*i)));
-    draw.push(PLAYER);
+    let mut draw: Vec<usize> = (0..after.len()).filter(|i| *i != me && !moving(*i)).collect();
+    draw.extend((0..after.len()).filter(|i| *i != me && moving(*i)));
+    draw.push(me);
     for i in draw {
         let p0 = rank_of(before, i) as f32;
         let p1 = place_after(i) as f32;
@@ -338,7 +354,7 @@ fn standings_roll(c: &Championship, x: f32, y: f32, w: f32, rh: f32, before: &[u
             soft_shadow(x, yy, w, rh, rh * 0.5, 0.5);
             rounded_rect(x, yy, w, rh, rh * 0.5, CREAM);
         }
-        if i == PLAYER {
+        if i == me {
             my_place = pf.round() as usize;
         }
         let yy = y + pf * rh;
@@ -346,14 +362,14 @@ fn standings_roll(c: &Championship, x: f32, y: f32, w: f32, rh: f32, before: &[u
         let shown = before[i] + (gained as f32 * count).round() as u32;
         let d = &c.drivers[i];
         let w2 = if wins[i] > 0 { format!("{}W", wins[i]) } else { " ".to_string() };
-        if i == PLAYER && flash > 0.0 {
+        if i == me && flash > 0.0 {
             rounded_rect(x - 4.0 * s * flash, yy - 3.0 * s * flash, w + 8.0 * s * flash, rh + 6.0 * s * flash, rh * 0.5, with_alpha(BUTTER, 0.9 * flash));
         }
-        table_row(x, yy, w, rh, &format!("{}", pf.round() as usize + 1), &d.name, &d.nation, &plural(shown, "pt", "pts"), &w2, i == PLAYER, false);
+        table_row(x, yy, w, rh, &format!("{}", pf.round() as usize + 1), &d.name, &d.nation, &plural(shown, "pt", "pts"), &w2, i == me, false, dot_of(c, i));
         if gained > 0 {
             let a = ((roll - 0.02) / 0.15).clamp(0.0, 1.0);
             if a > 0.0 {
-                pill(&format!("+{gained}"), x + w - 175.0 * s, yy + rh * 0.5, 14.0 * s, with_alpha(if i == PLAYER { BUTTER } else { mix(CREAM, MINT, 0.6) }, a), with_alpha(INK, a));
+                pill(&format!("+{gained}"), x + w - 175.0 * s, yy + rh * 0.5, 14.0 * s, with_alpha(if i == me { BUTTER } else { mix(CREAM, MINT, 0.6) }, a), with_alpha(INK, a));
             }
         }
         // movement since the last rally, once the table has settled
@@ -371,7 +387,7 @@ fn standings_roll(c: &Championship, x: f32, y: f32, w: f32, rh: f32, before: &[u
 }
 
 /// Championship points per driver before rally `r` counted
-fn points_before(c: &Championship, r: usize) -> Vec<u32> {
+pub(crate) fn points_before(c: &Championship, r: usize) -> Vec<u32> {
     let mut p = c.points();
     if let Some(res) = c.results.get(r).filter(|res| res.done) {
         for (i, v) in res.points.iter().enumerate() {
@@ -381,7 +397,7 @@ fn points_before(c: &Championship, r: usize) -> Vec<u32> {
     p
 }
 
-fn stage_chips(c: &Championship, def: &rally_core::campaign::StageDef, x: f32, cy: f32) -> f32 {
+pub(crate) fn stage_chips(c: &Championship, def: &rally_core::campaign::StageDef, x: f32, cy: f32) -> f32 {
     let s = scale();
     let mut cx = x;
     cx += chip(cx, cy, &format!("{:.1} km", def.distance_km()), 16.0 * s, with_alpha(BUTTER, 0.6), None) + 8.0 * s;
@@ -398,7 +414,7 @@ fn stage_chips(c: &Championship, def: &rally_core::campaign::StageDef, x: f32, c
     if def.params.night {
         cx += chip(cx, cy, "Night", 16.0 * s, with_alpha(LAVENDER, 0.6), None) + 8.0 * s;
     }
-    if c.rallies.get(c.rally).is_some_and(|r| r.stages.last().map(|l| l.id == def.id).unwrap_or(false)) {
+    if c.rallies.iter().any(|r| r.stages.last().is_some_and(|l| l.id == def.id)) {
         cx += chip(cx, cy, "Power Stage: bonus points", 16.0 * s, with_alpha(BERRY, 0.45), None) + 8.0 * s;
     }
     cx
@@ -500,7 +516,9 @@ impl App {
         let y = (sh - h) * 0.5;
         panel(x, y, w, h);
         text_mid("Retire from the rally?", x + w * 0.5, y + 46.0 * s, 28.0 * s, INK);
-        let rally = cm::season().and_then(|c| c.current_rally().map(|r| r.name.clone())).unwrap_or_default();
+        // an online championship stage: the server's season (leaving the race retires you)
+        let online = self.online.in_race();
+        let rally = if online { self.online.champ().and_then(|ch| ch.season.current_rally().map(|r| r.name.clone())) } else { cm::season().and_then(|c| c.current_rally().map(|r| r.name.clone())) }.unwrap_or_default();
         text_mid(&format!("You score no points in {rally}."), x + w * 0.5, y + 92.0 * s, 18.0 * s, INK);
         text_mid("The season goes on at the next rally.", x + w * 0.5, y + 120.0 * s, 18.0 * s, INK_SOFT);
         let mut f = std::mem::take(&mut self.pause_focus);
@@ -515,6 +533,10 @@ impl App {
         if keep || back {
             self.champ.confirm_retire = false;
             self.pause_focus = Focus::default();
+        } else if retire && online {
+            self.champ.confirm_retire = false;
+            self.pause_focus = Focus::default();
+            self.goto(Screen::Online);
         } else if retire {
             self.champ_retire();
         }
@@ -647,7 +669,7 @@ impl App {
             panel(rx, top, rw, ph);
             text("Standings", rx + 22.0 * s, top + 34.0 * s, 20.0 * s, INK_SOFT);
             let srh = ((ph - 110.0 * s) / 11.0).min(34.0 * s);
-            standings_table(&c, rx + 10.0 * s, top + 48.0 * s, rw - 20.0 * s, srh, 10, None);
+            standings_table(&c, rx + 10.0 * s, top + 48.0 * s, rw - 20.0 * s, srh, 10, None, PLAYER);
             // the title fight
             let st = c.standings();
             let lead = st[0].1;
@@ -902,7 +924,7 @@ impl App {
                     (Some(t), Some(l)) => gap(t - l),
                     _ => "out".into(),
                 };
-                table_row(px - 10.0 * s, y, rw + 10.0 * s, rh, &format!("{}", place + 1), &c.drivers[i].name, &c.drivers[i].nation, &right, "", i == PLAYER, tot.is_none());
+                table_row(px - 10.0 * s, y, rw + 10.0 * s, rh, &format!("{}", place + 1), &c.drivers[i].name, &c.drivers[i].nation, &right, "", i == PLAYER, tot.is_none(), None);
                 y += rh;
             }
         }
@@ -994,8 +1016,20 @@ impl App {
         if r >= c.rallies.len() || k >= c.results[r].stages.len() {
             return;
         }
+        let label = if c.results[r].done { "Rally results" } else { "Next stage" };
+        if self.stage_result_view(&c, r, k, PLAYER, Some(c.damage), label) {
+            self.champ_after_stage();
+        }
+    }
+
+    /// The result of stage `k` of rally `r` for driver `me` (a person; a guest sees the
+    /// tables only): your time and place, the stage times, the rally standings, the car
+    /// (`damage_now`: None = the rally is over and the car is being rebuilt), the rivals'
+    /// mishaps. Returns true when the button (`label`) is pressed.
+    pub(crate) fn stage_result_view(&mut self, c: &Championship, r: usize, k: usize, me: usize, damage_now: Option<f32>, label: &str) -> bool {
         let stage = &c.rallies[r].stages[k];
         let res = &c.results[r].stages[k];
+        let person = c.is_human(me);
         let s = scale();
         let sw = screen_width();
         let sh = screen_height();
@@ -1003,7 +1037,7 @@ impl App {
         let fade = ease_out((t / 0.5).min(1.0));
         rounded_rect_gradient(0.0, 0.0, sw, sh, 0.0, Color::new(0.24, 0.18, 0.3, 0.08 * fade), Color::new(0.24, 0.18, 0.3, 0.38 * fade));
         let order = c.stage_order(r, k);
-        let my_place = order.iter().position(|(i, _)| *i == PLAYER).map(|p| p + 1);
+        let my_place = order.iter().position(|(i, _)| *i == me).map(|p| p + 1);
         if my_place == Some(1) {
             crate::confetti(t);
         }
@@ -1018,25 +1052,30 @@ impl App {
         let cx = lx + lw * 0.5;
         text_mid(&format!("{}  -  Stage {} of {}", c.rallies[r].name, k + 1, c.rallies[r].stages.len()), cx, m + 30.0 * s, 16.0 * s, INK_SOFT);
         text_mid(&stage.name, cx, m + 58.0 * s, 24.0 * s, INK);
-        let my_time = res.times[PLAYER];
+        let my_time = if person { res.times[me] } else { None };
+        // out of the rally before this stage: these runs didn't count
+        let out_before = person && (0..k).any(|kk| c.results[r].stages.get(kk).is_some_and(|p| p.times[me].is_none()));
         let tp = pop((t - 0.2) * 1.2);
         match (my_time, my_place) {
             (Some(tm), Some(p)) => {
                 text_mid(&format_time(tm), cx, m + 104.0 * s, 46.0 * s * tp.max(0.01), INK);
-                let pen = if res.penalty > 0.0 { format!("  (incl. +{:.0}s penalty)", res.penalty) } else { String::new() };
+                let pen = res.penalty_of(me);
+                let pen = if pen > 0.0 { format!("  (incl. +{:.0}s penalty)", pen) } else { String::new() };
                 let what = if p == 1 { "Fastest on the stage!".to_string() } else { format!("{} fastest of {}{pen}", ordinal(p), order.len()) };
                 text_mid(&what, cx, m + 138.0 * s, 18.0 * s, if p == 1 { shade(MINT, 0.7) } else { INK });
             }
+            _ if !person => text_mid("Stage times", cx, m + 110.0 * s, 34.0 * s, INK),
+            _ if out_before => text_mid("Out of the rally", cx, m + 110.0 * s, 34.0 * s, INK_SOFT),
             _ => text_mid("Retired", cx, m + 110.0 * s, 40.0 * s, BERRY),
         }
         let rh = ((ph - 190.0 * s) / 10.5).min(30.0 * s);
         let mut y = m + 160.0 * s;
         let best = order.first().map(|(_, t)| *t).unwrap_or(0.0);
         let ids: Vec<usize> = order.iter().map(|(i, _)| *i).collect();
-        for (place, i) in rows_with_me(&ids, PLAYER, 10) {
+        for (place, i) in rows_with_me(&ids, me, 10) {
             let tm = order[place].1;
             let right = if place == 0 { format_time(tm) } else { gap(tm - best) };
-            table_row(lx + 10.0 * s, y, lw - 20.0 * s, rh, &format!("{}", place + 1), &c.drivers[i].name, &c.drivers[i].nation, &right, "", i == PLAYER, false);
+            table_row(lx + 10.0 * s, y, lw - 20.0 * s, rh, &format!("{}", place + 1), &c.drivers[i].name, &c.drivers[i].nation, &right, "", i == me, false, dot_of(c, i));
             y += rh;
         }
         // right: the rally after this stage, the car, what happened
@@ -1052,37 +1091,48 @@ impl App {
             let lead = ro.first().and_then(|(_, t)| *t);
             let rrh = ((ph * 0.5 - 50.0 * s) / 6.0).min(28.0 * s);
             let mut y = m + 42.0 * s;
-            for (place, i) in rows_with_me(&rids, PLAYER, 5) {
+            for (place, i) in rows_with_me(&rids, me, 5) {
                 let right = match (ro[place].1, lead) {
                     (Some(tm), Some(_)) if place == 0 => format_time(tm),
                     (Some(tm), Some(l)) => gap(tm - l),
                     _ => "out".into(),
                 };
-                table_row(rx + 10.0 * s, y, rw - 20.0 * s, rrh, &format!("{}", place + 1), &c.drivers[i].name, &c.drivers[i].nation, &right, "", i == PLAYER, ro[place].1.is_none());
+                table_row(rx + 10.0 * s, y, rw - 20.0 * s, rrh, &format!("{}", place + 1), &c.drivers[i].name, &c.drivers[i].nation, &right, "", i == me, ro[place].1.is_none(), dot_of(c, i));
                 y += rrh;
             }
             y += 16.0 * s;
-            // damage report
-            let dmg_now = c.damage;
-            text("Your car", px, y + 4.0 * s, 16.0 * s, INK_SOFT);
-            let took = if res.damage > 0.005 { format!("+{:.0}% on this stage  -  now {:.0}%", res.damage * 100.0, dmg_now * 100.0) } else { format!("no new damage  -  {:.0}%", dmg_now * 100.0) };
-            text_right(&took, rx + rw - 22.0 * s, y + 4.0 * s, 15.0 * s, INK);
-            damage_bar(px, y + 14.0 * s, rw - 44.0 * s, dmg_now);
-            y += 50.0 * s;
-            if let Some(why) = &c.results[r].retired[PLAYER] {
-                for l in wrap_lines(&format!("Out of the rally: {why}."), 16.0 * s, rw - 44.0 * s).iter().take(2) {
-                    text(l, px, y, 16.0 * s, BERRY);
+            if person {
+                // damage report
+                let took_now = res.damage_of(me);
+                text("Your car", px, y + 4.0 * s, 16.0 * s, INK_SOFT);
+                let dmg_now = damage_now.unwrap_or(0.0);
+                let took = match (took_now > 0.005, damage_now) {
+                    (true, Some(d)) => format!("+{:.0}% on this stage  -  now {:.0}%", took_now * 100.0, d * 100.0),
+                    (false, Some(d)) => format!("no new damage  -  {:.0}%", d * 100.0),
+                    (true, None) => format!("+{:.0}% on this stage", took_now * 100.0),
+                    (false, None) => "no new damage".to_string(),
+                };
+                text_right(&took, rx + rw - 22.0 * s, y + 4.0 * s, 15.0 * s, INK);
+                damage_bar(px, y + 14.0 * s, rw - 44.0 * s, dmg_now);
+                y += 50.0 * s;
+                if let Some(why) = &c.results[r].retired[me] {
+                    for l in wrap_lines(&format!("Out of the rally: {why}."), 16.0 * s, rw - 44.0 * s).iter().take(2) {
+                        text(l, px, y, 16.0 * s, BERRY);
+                        y += 22.0 * s;
+                    }
+                } else if damage_now.is_none() {
+                    text("Rally over: the crew rebuilds the car for the next one.", px, y, 16.0 * s, shade(MINT, 0.7));
+                    y += 22.0 * s;
+                } else if c.service_due(r, k) {
+                    text(&format!("Service! The mechanics fixed {:.0}% of the damage.", SERVICE_REPAIR * 100.0), px, y, 16.0 * s, shade(MINT, 0.7));
+                    y += 22.0 * s;
+                } else if !c.results[r].done && took_now + dmg_now > 0.005 {
+                    text(&format!("The crew patched up {:.0}% of the damage.", STAGE_REPAIR * 100.0), px, y, 16.0 * s, shade(MINT, 0.7));
+                    y += 22.0 * s;
+                } else {
+                    text(cm::damage_note(dmg_now), px, y, 16.0 * s, INK);
                     y += 22.0 * s;
                 }
-            } else if c.service_due(r, k) {
-                text(&format!("Service! The mechanics fixed {:.0}% of the damage.", SERVICE_REPAIR * 100.0), px, y, 16.0 * s, shade(MINT, 0.7));
-                y += 22.0 * s;
-            } else if !c.results[r].done && res.damage + c.damage > 0.005 {
-                text(&format!("The crew patched up {:.0}% of the damage.", STAGE_REPAIR * 100.0), px, y, 16.0 * s, shade(MINT, 0.7));
-                y += 22.0 * s;
-            } else {
-                text(cm::damage_note(dmg_now), px, y, 16.0 * s, INK);
-                y += 22.0 * s;
             }
             // the rivals' stage
             y += 6.0 * s;
@@ -1094,11 +1144,8 @@ impl App {
             }
         }
         self.focus.begin(1);
-        let label = if c.results[r].done { "Rally results" } else { "Next stage" };
         let bw = 320.0 * s;
-        if button(&mut self.focus, label, sw - m - bw, sh - m - bh, bw, bh, PEACH) || self.focus.back {
-            self.champ_after_stage();
-        }
+        button(&mut self.focus, label, sw - m - bw, sh - m - bh, bw, bh, PEACH) || self.focus.back
     }
 
     // ------------------------------------------------------------ rally result
@@ -1112,33 +1159,50 @@ impl App {
             self.champ.view = ChampView::Hub;
             return;
         }
-        let r = c.rally;
+        let label = if c.rally + 1 >= c.rallies.len() { "Season finale" } else { "Continue" };
+        if self.rally_result_view(&c, c.rally, PLAYER, label) {
+            self.champ.rr_for = None;
+            cm::update(|c| c.next_rally());
+            if cm::season().is_some_and(|c| c.season_over()) {
+                cm::record_season();
+                self.champ.view = ChampView::SeasonEnd;
+            } else {
+                self.champ.view = ChampView::Hub;
+            }
+            self.goto(Screen::Championship);
+        }
+    }
+
+    /// Rally `r`'s result for person `me`: the reward card (place, points counting up, the
+    /// Power Stage bonus) flies into the championship table, which rolls to its new order.
+    /// Any input skips the animation; returns true when the button (`label`) is pressed.
+    pub(crate) fn rally_result_view(&mut self, c: &Championship, r: usize, me: usize, label: &str) -> bool {
         let res = &c.results[r];
         let s = scale();
         let sw = screen_width();
         let sh = screen_height();
         let m = 24.0 * s;
         let order = c.rally_order(r);
-        let my_place = order.iter().position(|(i, _)| *i == PLAYER).unwrap_or(0) + 1;
-        let finished = res.retired[PLAYER].is_none();
+        let my_place = order.iter().position(|(i, _)| *i == me).unwrap_or(0) + 1;
+        let finished = res.retired[me].is_none();
         let won = finished && my_place == 1;
-        let before = points_before(&c, r);
+        let before = points_before(c, r);
 
         // ---- the animation's clock (restarts for each rally; any input skips to the end)
-        if self.champ.rr_for != Some(r) {
-            self.champ.rr_for = Some(r);
+        if self.champ.rr_for != Some((c.seed, r)) {
+            self.champ.rr_for = Some((c.seed, r));
             self.champ.rr_t = 0.0;
             self.champ.rr_skip = false;
             self.champ.rr_shown = 0;
             self.champ.rr_events = 0;
-            self.champ.rr_place = rank_of(&before, PLAYER);
+            self.champ.rr_place = rank_of(&before, me);
         }
         self.champ.rr_t += get_frame_time().min(0.05);
         // test hook: COZY_CHAMP_ANIM_T=<s> holds the animation at that moment (screenshots)
         if let Some(v) = std::env::var("COZY_CHAMP_ANIM_T").ok().and_then(|v| v.parse().ok()) {
             self.champ.rr_t = v;
         }
-        let tl = RallyTimeline::new(res.points[PLAYER] - res.power_points[PLAYER], res.power_points[PLAYER], won);
+        let tl = RallyTimeline::new(res.points[me] - res.power_points[me], res.power_points[me], won);
         let skipped = self.champ.rr_skip;
         let at = if skipped { tl.done + 10.0 } else { self.champ.rr_t };
         let playing = at < tl.done;
@@ -1153,8 +1217,8 @@ impl App {
         };
         let tpop = ease_back((at / 0.35).clamp(0.0, 1.0));
         text_outlined(&title, m + 6.0 * s - (1.0 - tpop) * 30.0 * s, m + 46.0 * s, 40.0 * s, with_alpha(CREAM, tpop.min(1.0)));
-        let pts = res.points[PLAYER];
-        let sub = if res.power_points[PLAYER] > 0 { format!("+{pts} points ({} from the Power Stage)", res.power_points[PLAYER]) } else { format!("+{pts} points") };
+        let pts = res.points[me];
+        let sub = if res.power_points[me] > 0 { format!("+{pts} points ({} from the Power Stage)", res.power_points[me]) } else { format!("+{pts} points") };
         text(&sub, m + 8.0 * s, m + 76.0 * s, 18.0 * s, with_alpha(INK, ((at - tl.fly) / 0.4).clamp(0.0, 1.0)));
         if finished && my_place <= 3 && at > tl.card {
             crate::confetti(at - tl.card);
@@ -1172,7 +1236,7 @@ impl App {
         let srh = ((ph - 90.0 * s) / 11.0).min(32.0 * s);
         // where your points land: your row's points in the championship table (before the roll)
         let land = if has_champ {
-            vec2(rx0 + rw - 120.0 * s, top + 42.0 * s + rank_of(&before, PLAYER) as f32 * srh + srh * 0.5)
+            vec2(rx0 + rw - 120.0 * s, top + 42.0 * s + rank_of(&before, me) as f32 * srh + srh * 0.5)
         } else {
             vec2(sw - m - 80.0 * s, top + 60.0 * s)
         };
@@ -1191,7 +1255,7 @@ impl App {
                 };
                 let p = res.points[*i];
                 let p2 = if p > 0 { plural(p, "pt", "pts") } else { String::new() };
-                table_row(lx + 10.0 * s, y, lw - 20.0 * s, rh, &if tot.is_some() { format!("{}", place + 1) } else { "-".into() }, &c.drivers[*i].name, &c.drivers[*i].nation, &right, &p2, *i == PLAYER, tot.is_none());
+                table_row(lx + 10.0 * s, y, lw - 20.0 * s, rh, &if tot.is_some() { format!("{}", place + 1) } else { "-".into() }, &c.drivers[*i].name, &c.drivers[*i].nation, &right, &p2, *i == me, tot.is_none(), dot_of(c, *i));
                 y += rh;
             }
             if has_champ {
@@ -1201,25 +1265,25 @@ impl App {
                 let roll = ((at - tl.roll) / ROLL_TIME).clamp(0.0, 1.0);
                 // your points arriving make your row glow
                 let flash = (1.0 - (at - tl.land) / 0.8).clamp(0.0, 1.0) * if at >= tl.land { 1.0 } else { 0.0 };
-                let place_now = standings_roll(&c, rx + 10.0 * s, top + 42.0 * s, rw - 20.0 * s, srh, &before, roll, flash);
+                let place_now = standings_roll(c, rx + 10.0 * s, top + 42.0 * s, rw - 20.0 * s, srh, &before, roll, flash, me);
                 if playing && place_now < self.champ.rr_place {
                     crate::audio::split_chime(true);
                 }
                 self.champ.rr_place = place_now;
-                let left = RALLIES - (r + 1);
-                let lead_now = c.standings()[0].0 == PLAYER;
+                let left = c.rallies.len() - (r + 1);
+                let lead_now = c.standings()[0].0 == me;
                 let note = if left == 0 {
                     "That was the last rally of the season.".to_string()
                 } else if lead_now {
                     format!("You lead the championship with {left} to go!")
-                } else if c.title_alive() {
+                } else if c.title_alive_for(me) {
                     format!("{left} rallies to go: the title is still possible.")
                 } else {
                     format!("{left} rallies to go: fight for the podium.")
                 };
                 text(&note, rx + 22.0 * s, top + ph - 20.0 * s, 16.0 * s, with_alpha(INK, ((at - tl.roll - ROLL_TIME) / 0.4).clamp(0.0, 1.0)));
                 // took the lead: a banner on the table
-                let was_leading = rank_of(&before, PLAYER) == 0 && before.iter().any(|p| *p > 0);
+                let was_leading = rank_of(&before, me) == 0 && before.iter().any(|p| *p > 0);
                 if lead_now && !was_leading && at > tl.roll + ROLL_TIME {
                     let k = ease_back(((at - tl.roll - ROLL_TIME) / 0.35).clamp(0.0, 1.0));
                     let label = "Championship leader!";
@@ -1241,14 +1305,14 @@ impl App {
 
         // ---- the reward card: place, then the points counting up, then they fly to the table
         if at < tl.land {
-            self.rally_card(&c, r, my_place, finished, at, &tl, land);
+            self.rally_card(c, r, my_place, finished, at, &tl, land, me);
         }
         if at < tl.done && at >= tl.card && self.champ.rr_events & 1 == 0 {
             self.champ.rr_events |= 1;
             crate::audio::ui_sound(crate::audio::UiSound::Select);
         }
         if playing {
-            if at >= tl.power && res.power_points[PLAYER] > 0 && self.champ.rr_events & 2 == 0 {
+            if at >= tl.power && res.power_points[me] > 0 && self.champ.rr_events & 2 == 0 {
                 self.champ.rr_events |= 2;
                 crate::audio::split_chime(true);
             }
@@ -1285,32 +1349,21 @@ impl App {
             }
             let hint = if crate::platform::MOBILE { "Tap to skip" } else { "Any key to skip" };
             text_right(hint, sw - m - 8.0 * s, sh - m - 18.0 * s, 16.0 * s, with_alpha(INK_SOFT, 0.8));
-            return;
+            return false;
         }
-        let label = if r + 1 >= RALLIES { "Season finale" } else { "Continue" };
-        if button(&mut self.focus, label, sw - m - bw, sh - m - bh, bw, bh, PEACH) || self.focus.back {
-            self.champ.rr_for = None;
-            cm::update(|c| c.next_rally());
-            if cm::season().is_some_and(|c| c.season_over()) {
-                cm::record_season();
-                self.champ.view = ChampView::SeasonEnd;
-            } else {
-                self.champ.view = ChampView::Hub;
-            }
-            self.goto(Screen::Championship);
-        }
+        button(&mut self.focus, label, sw - m - bw, sh - m - bh, bw, bh, PEACH) || self.focus.back
     }
 
     /// The reward card in the middle of the rally result: your place (crown / medal), the
     /// rally points counting up, the Power Stage bonus, then the total flies to `land`
     #[allow(clippy::too_many_arguments)]
-    fn rally_card(&self, c: &Championship, r: usize, place: usize, finished: bool, at: f32, tl: &RallyTimeline, land: Vec2) {
+    fn rally_card(&self, c: &Championship, r: usize, place: usize, finished: bool, at: f32, tl: &RallyTimeline, land: Vec2, me: usize) {
         let s = scale();
         let sw = screen_width();
         let sh = screen_height();
         let res = &c.results[r];
-        let pts = res.points[PLAYER];
-        let pp = res.power_points[PLAYER];
+        let pts = res.points[me];
+        let pp = res.power_points[me];
         // in: pop; out: shrink and fade while the number flies
         let pop = ease_back(((at - tl.card) / 0.4).clamp(0.0, 1.0));
         let out = ((at - tl.fly) / (tl.land - tl.fly)).clamp(0.0, 1.0);
@@ -1457,7 +1510,7 @@ impl App {
         text_mid(&format!("{} points  -  {}  -  {}  -  {} tier", rec.points, plural(rec.wins, "win", "wins"), plural(rec.podiums, "podium", "podiums"), c.tier.name()), cx, y, 18.0 * s, INK_SOFT);
         y += 20.0 * s;
         let rh = 28.0 * s;
-        standings_table(&c, x + 20.0 * s, y, w - 40.0 * s, rh, 10, None);
+        standings_table(&c, x + 20.0 * s, y, w - 40.0 * s, rh, 10, None, PLAYER);
         y += rh * 10.5 + 8.0 * s;
         let next = c.tier.next(place);
         let msg = if next > c.tier {
