@@ -33,6 +33,14 @@ pub trait MeshExt {
     fn beam(&mut self, a: Vec3, b: Vec3, thick: f32, color: [u8; 4]);
     /// Flat beam from a to b whose wide side faces `up`
     fn plank(&mut self, a: Vec3, b: Vec3, width: f32, thick: f32, up: Vec3, color: [u8; 4]);
+    /// Like `lathe_x`, but shaded round the axis (the profile keeps its creases)
+    fn lathe_round(&mut self, profile: &[(f32, f32)], segs: usize, color: impl Fn(usize, usize) -> [u8; 4]);
+    /// One continuous pipe along `path` with `sides` faces (no gaps at the bends)
+    fn tube(&mut self, path: &[Vec3], radius: f32, sides: usize, color: [u8; 4]);
+    /// Smooth patch of an ellipsoid: yaw 0 looks along -Z, pitch 0 is the equator (radians)
+    fn dome(&mut self, center: Vec3, radii: Vec3, yaw: (f32, f32), pitch: (f32, f32), nu: usize, nv: usize, color: impl Fn(usize, usize) -> [u8; 4]);
+    /// Flat disc whose colour fades from the centre to the edge
+    fn disc_fade(&mut self, center: Vec3, n: Vec3, radius: f32, segs: usize, mid: [u8; 4], edge: [u8; 4]);
     /// Double-sided flat ring (annulus) in the plane with normal `n`
     fn disc(&mut self, center: Vec3, n: Vec3, radius: f32, segs: usize, color: [u8; 4]);
 }
@@ -166,6 +174,89 @@ impl MeshExt for MeshBuilder {
             for i in 0..r.len() {
                 self.tri(cen, r[i], r[(i + 1) % r.len()], c);
             }
+        }
+    }
+
+    fn lathe_round(&mut self, profile: &[(f32, f32)], segs: usize, color: impl Fn(usize, usize) -> [u8; 4]) {
+        let at = |i: usize| (i as f32 / segs as f32 * std::f32::consts::TAU).sin_cos();
+        for (s, w) in profile.windows(2).enumerate() {
+            let ((x0, r0), (x1, r1)) = (w[0], w[1]);
+            // outward normal of this profile segment in the (x, radius) plane
+            let l = ((x1 - x0).powi(2) + (r1 - r0).powi(2)).sqrt().max(1e-6);
+            let (nx, nr) = (-(r1 - r0) / l, (x1 - x0) / l);
+            for i in 0..segs {
+                let (a, b) = (at(i), at(i + 1));
+                let v = |x: f32, r: f32, (sn, cs): (f32, f32)| (Vec3::new(x, cs * r, sn * r), Vec3::new(nx, cs * nr, sn * nr), color(s, i));
+                self.tri_smooth([v(x0, r0, a), v(x0, r0, b), v(x1, r1, b)]);
+                self.tri_smooth([v(x0, r0, a), v(x1, r1, b), v(x1, r1, a)]);
+            }
+        }
+    }
+
+    fn tube(&mut self, path: &[Vec3], radius: f32, sides: usize, color: [u8; 4]) {
+        let n = path.len();
+        if n < 2 {
+            return;
+        }
+        let mut up = (path[1] - path[0]).any_orthogonal_vector().normalize_or_zero();
+        let rings: Vec<Vec<(Vec3, Vec3)>> = (0..n)
+            .map(|i| {
+                let d = (path[(i + 1).min(n - 1)] - path[i.saturating_sub(1)]).normalize_or_zero();
+                // carry the frame along so the faces never twist
+                up = (up - d * up.dot(d)).normalize_or_zero();
+                let side = d.cross(up);
+                (0..sides)
+                    .map(|k| {
+                        let (s, c) = (k as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
+                        let o = up * c + side * s;
+                        (path[i] + o * radius, o)
+                    })
+                    .collect()
+            })
+            .collect();
+        for w in rings.windows(2) {
+            for k in 0..sides {
+                let j = (k + 1) % sides;
+                let v = |(p, n): (Vec3, Vec3)| (p, n, color);
+                self.tri_smooth([v(w[0][k]), v(w[0][j]), v(w[1][j])]);
+                self.tri_smooth([v(w[0][k]), v(w[1][j]), v(w[1][k])]);
+            }
+        }
+        for (r, d) in [(&rings[0], path[0] - path[1]), (&rings[n - 1], path[n - 1] - path[n - 2])] {
+            let d = d.normalize_or_zero();
+            for k in 1..sides - 1 {
+                self.tri_n(r[0].0, r[k].0, r[k + 1].0, d, color);
+            }
+        }
+    }
+
+    fn dome(&mut self, center: Vec3, radii: Vec3, yaw: (f32, f32), pitch: (f32, f32), nu: usize, nv: usize, color: impl Fn(usize, usize) -> [u8; 4]) {
+        let at = |i: usize, j: usize| {
+            let a = yaw.0 + (yaw.1 - yaw.0) * i as f32 / nu as f32;
+            let b = pitch.0 + (pitch.1 - pitch.0) * j as f32 / nv as f32;
+            let d = Vec3::new(a.sin() * b.cos(), b.sin(), -a.cos() * b.cos());
+            (center + d * radii, (d / radii).normalize_or_zero())
+        };
+        for j in 0..nv {
+            for i in 0..nu {
+                let c = color(i, j);
+                let v = |(p, n): (Vec3, Vec3)| (p, n, c);
+                let q = [v(at(i, j)), v(at(i, j + 1)), v(at(i + 1, j + 1)), v(at(i + 1, j))];
+                self.tri_smooth([q[0], q[1], q[2]]);
+                self.tri_smooth([q[0], q[2], q[3]]);
+            }
+        }
+    }
+
+    fn disc_fade(&mut self, center: Vec3, n: Vec3, radius: f32, segs: usize, mid: [u8; 4], edge: [u8; 4]) {
+        let u = n.any_orthogonal_vector().normalize_or_zero();
+        let v = n.cross(u);
+        let at = |i: usize| {
+            let (s, c) = (i as f32 / segs as f32 * std::f32::consts::TAU).sin_cos();
+            center + (u * c + v * s) * radius
+        };
+        for i in 0..segs {
+            self.tri_smooth([(center, n, mid), (at(i), n, edge), (at(i + 1), n, edge)]);
         }
     }
 

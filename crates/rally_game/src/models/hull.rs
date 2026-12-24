@@ -113,18 +113,18 @@ fn cr(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 }
 
 /// Split a (possibly non-planar) quad along the diagonal that folds it least, so facets
-/// stay consistent instead of zig-zagging.
-fn flat_quad(m: &mut MeshBuilder, a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: [u8; 4]) {
+/// stay consistent instead of zig-zagging. `nr` are the corner normals.
+fn skin_quad(m: &mut MeshBuilder, [a, b, c, d]: [Vec3; 4], nr: [Vec3; 4], col: [u8; 4]) {
     let n = |p: Vec3, q: Vec3, r: Vec3| (q - p).cross(r - p).normalize_or_zero();
     let fold_ac = n(a, b, c).dot(n(a, c, d));
     let fold_bd = n(a, b, d).dot(n(b, c, d));
     // keep one consistent diagonal unless the other folds clearly less
     if fold_ac >= fold_bd - 0.02 {
-        m.tri(a, b, c, col);
-        m.tri(a, c, d, col);
+        m.tri_smooth([(a, nr[0], col), (b, nr[1], col), (c, nr[2], col)]);
+        m.tri_smooth([(a, nr[0], col), (c, nr[2], col), (d, nr[3], col)]);
     } else {
-        m.tri(a, b, d, col);
-        m.tri(b, c, d, col);
+        m.tri_smooth([(a, nr[0], col), (b, nr[1], col), (d, nr[3], col)]);
+        m.tri_smooth([(b, nr[1], col), (c, nr[2], col), (d, nr[3], col)]);
     }
 }
 
@@ -327,6 +327,25 @@ impl Hull {
         let glass_c = |c: [f32; 3]| rgba(c, 0.42);
         const GLASS: [f32; 3] = [0.58, 0.77, 0.88];
         const GLINT: [f32; 3] = [0.86, 0.95, 0.99];
+        // Panel normals: smooth along the car and over gentle curves, creased at the character
+        // lines (shoulder, sill, glass edges). Without this the flared arches look crumpled.
+        let face: Vec<Vec<Vec3>> = rings
+            .windows(2)
+            .map(|w| (0..RING).map(|k| (w[1][(k + 1) % RING] - w[0][k]).cross(w[1][k] - w[0][(k + 1) % RING]).normalize_or_zero()).collect())
+            .collect();
+        let corner = |si: usize, k: usize, station: usize, edge: usize| -> Vec3 {
+            let n0 = face[si][k];
+            let mut sum = Vec3::ZERO;
+            for ds in [station.wrapping_sub(1), station] {
+                for dk in [(edge + RING - 1) % RING, edge % RING] {
+                    let Some(n) = face.get(ds).map(|f| f[dk]) else { continue };
+                    if n.dot(n0) > if dk == k { 0.8 } else { 0.93 } {
+                        sum += n;
+                    }
+                }
+            }
+            if sum == Vec3::ZERO { n0 } else { sum.normalize() }
+        };
         for si in 0..rings.len() - 1 {
             let (a, b) = (&rings[si], &rings[si + 1]);
             let (sa, sb) = (&secs[si], &secs[si + 1]);
@@ -383,12 +402,13 @@ impl Hull {
                 }
                 let target: &mut MeshBuilder = if is_glass { &mut *g } else { &mut *m };
                 let c = if is_glass { glass_c(col) } else { rgb(col) };
+                let nr = [corner(si, k, si, k), corner(si, k, si, k + 1), corner(si, k, si + 1, k + 1), corner(si, k, si + 1, k)];
                 if p0.distance_squared(p1) < 1e-9 {
-                    target.tri(p0, p2, p3, c);
+                    target.tri_smooth([(p0, nr[0], c), (p2, nr[2], c), (p3, nr[3], c)]);
                 } else if p2.distance_squared(p3) < 1e-9 {
-                    target.tri(p0, p1, p2, c);
+                    target.tri_smooth([(p0, nr[0], c), (p1, nr[1], c), (p2, nr[2], c)]);
                 } else {
-                    flat_quad(target, p0, p1, p2, p3, c);
+                    skin_quad(target, [p0, p1, p2, p3], nr, c);
                 }
             }
         }
@@ -417,13 +437,19 @@ impl Hull {
                     })
                     .collect();
                 for sx in [-1.0f32, 1.0] {
-                    for w in pts.windows(2) {
-                        let f = |(p, n): (Vec3, Vec3)| {
+                    let mut path: Vec<Vec3> = pts
+                        .iter()
+                        .map(|&(p, n)| {
                             let n = if n.y < 0.0 { -n } else { n };
-                            Vec3::new(p.x * sx, p.y, p.z) + Vec3::new(n.x * sx, n.y, 0.0) * 0.012
-                        };
-                        m.beam(f(w[0]), f(w[1]), 0.05, rgb(liv.pillar));
-                    }
+                            Vec3::new(p.x * sx, p.y, p.z) + Vec3::new(n.x * sx, n.y, 0.0) * 0.004
+                        })
+                        .collect();
+                    // sink both ends into the cowl and the roof, so the pillar grows out of them
+                    let foot = Self::half(&self.sec(c.z0 + 0.01))[5];
+                    path.insert(0, Vec3::new((foot.x - 0.01) * sx, foot.y - 0.015, foot.z));
+                    let head = Self::half(&self.sec(c.z1 + 0.09))[6];
+                    path.push(Vec3::new((head.x - 0.02) * sx, head.y - 0.02, head.z));
+                    m.tube(&path, 0.024, 6, rgb(liv.pillar));
                 }
             }
         }

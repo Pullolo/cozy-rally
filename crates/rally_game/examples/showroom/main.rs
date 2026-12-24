@@ -240,6 +240,9 @@ async fn main() {
                         let sides = std::env::var("SIDES").is_ok();
                         let ang: f32 = if sides { if row == 0 { -1.5708 } else { 1.5708 } } else if row == 0 { -0.75 } else { 2.55 };
                         let dist: f32 = std::env::var("DIST").ok().and_then(|s| s.parse().ok()).unwrap_or(if close { 5.6 } else { 6.6 });
+                        // ANG=<deg>: look from there instead (0 = front), the second view from behind
+                        let turn: Option<f32> = std::env::var("ANG").ok().and_then(|s| s.parse().ok());
+                        let ang = turn.map_or(ang, |a: f32| a.to_radians() + row as f32 * std::f32::consts::PI);
                         let eye = vec3(ang.sin() * dist, if row == 0 { 1.6 } else { 2.3 }, -ang.cos() * dist);
                         let eye = if sides { eye } else if row == 0 { vec3(eye.x, eye.y, -eye.z.abs()) } else { vec3(eye.x, eye.y, eye.z.abs()) };
                         let eye = if std::env::var("TOP").is_ok() { vec3(0.0, dist * 1.25, if row == 0 { -0.01 } else { 0.01 }) } else { eye };

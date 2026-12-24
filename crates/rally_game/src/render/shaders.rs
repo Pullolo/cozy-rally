@@ -204,6 +204,9 @@ float shadow_soft(vec3 sc, float slope, vec3 n) {
     // thin things that move in the wind (flags, leaves) would shade themselves
     float z = sc.z - params4.y * slope - (v_sway > 0.02 ? 0.00045 : 0.0);
     float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+    float w_min = 0.035;
+    // grain and map texels disappear in grass and gravel, but smooth paint would look dirty
+    if (sky_b.w > 3.5 && sky_b.w < 4.5) { rot = 0.6; w_min = 0.085; }
     vec3 r0 = vec3(shadow_mat[0][0], shadow_mat[1][0], shadow_mat[2][0]);
     vec3 r1 = vec3(shadow_mat[0][1], shadow_mat[1][1], shadow_mat[2][1]);
     vec3 r2 = vec3(shadow_mat[0][2], shadow_mat[1][2], shadow_mat[2][2]);
@@ -211,23 +214,33 @@ float shadow_soft(vec3 sc, float slope, vec3 n) {
     vec2 grad = abs(nl.z) > 1e-4 ? -nl.xy / nl.z : vec2(0.0);
     float gmax = 0.0046 / (0.5 * per_m); // never more than ~2.4 m of depth over half a metre
     float gl = length(grad);
+    // Faces the sun only grazes: the slope is steeper than the filter may follow, so allow for
+    // the depth it can't follow (over the filter, and over one texel), or they speckle.
+    float cut = max(min(gl, gmax * 40.0) - gmax, 0.0);
     if (gl > gmax) { grad *= gmax / gl; }
+    // The blocker search and the filter share one offset: with two, neighbours disagree.
+    z -= clamp(gl * texel * 0.8 - params4.y * slope, 0.0, 0.0025) + min(cut * 0.55 * per_m, 0.004);
     float bsum = 0.0;
     float bn = 0.0;
-    for (int i = 0; i < 8; i++) {
-        vec2 o = vogel(float(i), 8.0, rot) * 0.55 * per_m;
+    // the first look is straight at the sun and the rest crowd around it: spread evenly they miss
+    // small casters (a lamp, a mirror) half the time, and the shadow breaks up into dots
+    for (int i = 0; i < 9; i++) {
+        float k = float(i) / 8.0;
+        float a = float(i) * 2.39996323 + rot;
+        vec2 o = vec2(cos(a), sin(a)) * k * mix(k, 1.0, 0.4) * 0.55 * per_m;
         float d = unpack_depth(texture2D(shadow_map, sc.xy + o));
         if (d < z + dot(grad, o)) { bsum += d; bn += 1.0; }
     }
     if (bn < 0.5) { return 1.0; }
     float gap = max(z - bsum / bn, 0.0) * 520.0; // metres from the caster to here
-    float w = clamp(gap * 0.045, 0.035, 0.36) * per_m;
+    float w = clamp(gap * 0.045, w_min, 0.36) * per_m;
     float sum = 0.0;
     for (int i = 0; i < 24; i++) {
         vec2 o = vogel(float(i), 24.0, rot) * w;
         sum += step(z + dot(grad, o), unpack_depth(texture2D(shadow_map, sc.xy + o)));
     }
-    return sum / 24.0;
+    // a caster only one look has found is a guess: let it count in part
+    return mix(1.0, sum / 24.0, min(bn / 2.5, 1.0));
 }
 
 // Far cascade: everything beyond the near map, one bilinear compare
@@ -370,7 +383,7 @@ void main() {
             float s;
 #ifdef MAXQ
             if (dist < 70.0) {
-                s = shadow_soft(sc, slope, normalize(v_normal));
+                s = shadow_soft(sc, slope, normalize(v_normal)) * smoothstep(-0.03, 0.09, d);
             } else {
                 s = shadow_bilinear(sc, slope * 1.5);
             }
@@ -487,6 +500,10 @@ void main() {
                 lamp_spec += c * pow(max(dot(n, hl), 0.0), 20.0 + gloss * 80.0) * gloss;
             }
         }
+        // a car right in front of the lamps stays coloured instead of burning out to white
+        float peak = max(max(lamp.r, lamp.g), max(lamp.b, 1e-3));
+        lamp *= min((1.1 + (peak - 1.1) * 0.3) / peak, 1.0);
+        lamp_spec /= 1.0 + 2.0 * max(max(lamp_spec.r, lamp_spec.g), lamp_spec.b);
         lit += base * lamp * v_ao + lamp_spec * 1.2;
     }
     float rim = pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 3.0) * params.w;
