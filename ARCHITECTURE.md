@@ -27,6 +27,11 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                BirchForest);
                Poland (wheat, oaks, storks, shrines, Zalipie cottages) and Philippines (palms,
                bahay kubo, carabao, jeepneys, rice terraces stepped into hillsides in track.rs).
+               The Philippines also have flooded paddies along the road (track.rs `province_paddies`)
+               and barangay scenes (`PropPlacer::province_greenery`, `barangay`, `bangkas`): banderitas over the road, parols,
+               tricycles, waiting sheds, basketball hoops, bamboo, mango trees, bougainvillea,
+               bangkas. They are placed last with their own `Rng`s, so older props stay put; their
+               models are in models/province.rs.
                RiceTerraces: whole mountainsides in ~2.6 m steps (track.rs `terrace_steps`) on a
                finer 1.25 m terrain grid (`terrain_cell`); paddies are RicePaddy props on the flats
                and glossy terrain (scene.rs `GroundPainter::gloss`, `DrawParams::vertex_gloss`).
@@ -36,7 +41,7 @@ crates/rally_core/   headless simulation (no graphics). glam 0.27 shared with ma
                Croatia: the road hangs on a hillside above the sea (coast.rs), white limestone
                cliffs, black pines, olives, cypresses, stone villages, guardrails on the drops
                (track.rs `coast_rails`), shore lighthouses and sailboats; islands on the horizon
-               in the hills ring (scene.rs `hills_mesh`).
+               in the hills ring (horizon.rs `hills_mesh`).
                BirchForest (Snowy Birch Forest): a snow-covered road through a ~1 m drift that
                buries the rest of the terrain (track.rs `snowdrift`, added to the heightfield of
                loops and stages, not circuits), with a drift-wall ribbon along the verge drawn by
@@ -126,8 +131,18 @@ crates/rally_game/   macroquad app
   render/gpu.rs    miniquad pipelines (opaque / alpha / overlay), lit+fogged vertex-colour shader,
                    static GpuMesh with frustum culling, stream buffer for dynamic geometry
   render/mesh.rs   MeshBuilder: flat-shaded low-poly primitives (box, frustum, blob, ...)
-  render/scene.rs  builds terrain/road/props/water/sky/hills meshes for a Track
-  models.rs        procedural car + prop models
+  render/scene.rs  builds terrain/road/props/water meshes for a Track; props beyond
+                   `PROP_LOD_DIST` are drawn as far stand-ins (`add_far_prop`: give a new tall prop
+                   a shape of its own there, or it turns into a box in the distance)
+  render/horizon.rs the ring of hills (lit facets, ridge trees, the Philippines' volcano) and the
+                   Low/High clouds
+  render/quality.rs Low / High / Max. Max is PC only (phones: Low / High)
+  render/maxfx.rs  the Max passes: far shadow cascade, water mirror, ambient occlusion, sun shafts,
+                   cloud sky, noise texture (see "The Max setting")
+  render/shaders.rs all GLSL; `WORLD_FS_MAX` is `WORLD_FS` compiled with `MAXQ`
+  models/          procedural models: car.rs (cars, wheels, `h_details` shared by all closed cars),
+                   hull.rs (the lofted body, smooth panels with creases), props.rs, province.rs
+                   (Philippines), parts.rs (lathe, tube, dome, ... helpers), dressing.rs
   game.rs          RaceSession: World + players + AI + cameras + viewports + 3D drawing
   camera.rs        chase camera
   input.rs         keyboard + gamepads (gilrs on PC, platform::android on phones) -> CarInput
@@ -196,13 +211,28 @@ road, props, cars, shadows, `fx.draw`, water) -> HUD (macroquad 2D) on top.
 
 Render interpolation: cars have `prev_pos/prev_rot`; use `game::interp(car, session.alpha)`.
 
+### The Max setting
+Settings -> Graphics -> Max (`Quality::Max`, never offered on phones). On top of High it has a
+4096 shadow map with contact-hardening edges (`shadow_soft`) plus a far cascade, reflections on
+paint, glass, wet roads and paddies, mirrored water, ambient occlusion, sun shafts and lens
+ghosts, a ray-marched cumulus sky with cloud shadows drifting over the land, surface grain and
+denser, farther grass. `begin_3d` picks the program set by `frame_quality`; materials
+(`Material::Paint`, `Glass`, ...) only matter on Max. High and Low must look the same without it:
+put Max-only shader code inside `#ifdef MAXQ`.
+
 ### GPU gotchas (important)
 * Call `gpu.begin_3d(..)` / `gpu.end_3d()` around raw drawing; it flushes macroquad's 2D batch.
 * miniquad 0.4 only enables the depth test for pipelines with depth_write; `gpu.rs` re-enables it
   for the alpha pipeline (`force_depth_test`). Keep that if you add pipelines.
 * glClear ignores depth while depth writes are masked -> `begin_3d` binds the opaque pipeline first.
 * Shader uniforms are packed sequentially as floats; the Rust struct must match the order exactly.
-* Keep shaders GLSL ES 1.00 (`#version 100`) for Android later.
+* Shaders are GLSL ES 1.00 (`#version 100`), for Android too.
+* `sampler2D` is `lowp` unless you say otherwise, and some drivers mean it: depth read through such
+  a sampler comes in steps and draws stripes on the road. Declare every sampler that carries
+  packed depth `uniform highp sampler2D` (Max shaders do).
+* Wind triangles counter-clockwise seen from outside. The shadow lookup is pushed along the
+  normal, so an inside-out shape sits in its own shadow and looks dirty. `closed_shapes_face_outward`
+  and `car_normals_are_sound` test this: add new closed shapes there.
 
 ## Building & testing
 ```
@@ -240,8 +270,16 @@ an event, `COZY_DAY=<n>` (pretend it's day n), `COZY_SPECIAL_CAM=church|fire|gat
 into the race), `COZY_TOD=sunset`, `COZY_ONLINE_EVENT=<n>` + `COZY_ONLINE_MSG=<text>`
 (the `COZY_ONLINE_LEAD` leader sets an event race; 0 = today's),
 `COZY_CAMPAIGN=circuit` (campaign screen on the circuit season), `COZY_CAMPAIGN_STAGE=<event id>`,
+`COZY_QUALITY=low|high|max`, `COZY_DYNRES=0` (no dynamic resolution: needed for sharp screenshots
+under llvmpipe), `COZY_CAM_S=<m,m,...>` (chase camera at these metres of the stage, 6 s each),
+`COZY_SKIP=<layer,...>` (leave out sky, clouds, hills, terrain, water, road, structures, props,
+detail, pcf, far_shadow, mirror or fx: finds the layer behind a glitch), `COZY_TOD=day|golden`,
 `COZY_UNLOCK_ALL=1`, `COZY_WEATHER_CLOCK=<s>` (start time-based weather that far in, e.g. a mid-race
 downpour), `COZY_WEATHER=...|downpour|thickfog|blackice`.
+Models on their own: `cargo run --release -p rally_game --example showroom` with
+`SHOW=closeup CAR=<id> [ANG=<deg>] [DIST=<m>]` (0 = from the front, the second view from behind),
+`SHOW=props BIOME=<1-13> KINDS=Tricycle,Parol COLS=3 GAP=7 ZOOM=2`, `SHOW=stats` (vertex counts) and
+`OUT=<file.png>`.
 Software GL (llvmpipe) is slow — a few FPS is normal under Xvfb. **Look at your screenshots**
 (open the PNGs) to judge visual work; it's the only way to know it looks good.
 

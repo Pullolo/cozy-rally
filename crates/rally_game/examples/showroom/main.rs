@@ -433,7 +433,7 @@ async fn main() {
                             m.glass.vertex_count() + m.body.vertex_count() + 4 * m.wheel.vertex_count() + m.head_lights.vertex_count() + m.brake_lights.vertex_count() + m.reverse_lights.vertex_count()
                         );
                     }
-                    for b in 0..5 {
+                    for b in 0..rally_core::biome::ALL_BIOMES.len() {
                         for len in [1u8, 2] {
                             let layout = if std::env::var("LAYOUT").map_or(false, |v| v == "p2p") { LayoutKind::PointToPoint { length_m: 2000.0 } } else { LayoutKind::Loop };
                             let discipline = if std::env::var("DISC").map_or(false, |v| v == "circuit") { rally_core::track::Discipline::Circuit } else { rally_core::track::Discipline::Rally };

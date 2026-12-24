@@ -658,10 +658,10 @@ pub(super) fn bahay_kubo(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
 }
 
 /// Closed loft of ellipses along local Z: (z, y, half width, half height)
-fn barrel(m: &mut MeshBuilder, f: &Frame, secs: &[(f32, f32, f32, f32)], sides: usize, col: impl Fn(usize) -> [f32; 3]) {
+pub(super) fn barrel(m: &mut MeshBuilder, f: &Frame, secs: &[(f32, f32, f32, f32)], sides: usize, col: impl Fn(usize) -> [f32; 3]) {
     let rings: Vec<Vec<Vec3>> = secs
         .iter()
-        .map(|&(z, y, w, h)| (0..sides).map(|i| { let a = (i as f32 + 0.5) / sides as f32 * TAU; f.p(a.sin() * w, y + a.cos() * h, z) }).collect())
+        .map(|&(z, y, w, h)| (0..sides).map(|i| { let a = (i as f32 + 0.5) / sides as f32 * TAU; f.p(-a.sin() * w, y + a.cos() * h, z) }).collect())
         .collect();
     let (c0, c1) = (rgb(col(0)), rgb(col(secs.len() - 1)));
     m.loft(&rings, |s, _| rgb(col(s)), Some(c0), Some(c1));

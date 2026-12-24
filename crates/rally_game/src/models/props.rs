@@ -2227,6 +2227,10 @@ fn wheat_field(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
 /// A paddy on a terrace step: water mirroring the sky, grassy bunds round it and rows of rice
 /// along the contour (local X). Variant 0 young rice, 1 taller, 2 golden and ripe.
 fn rice_paddy(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
+    // clumps per paddy: a terraced hillside has hundreds of paddies, so phones plant fewer
+    const ROWS: usize = if cfg!(target_os = "android") { 4 } else { 5 };
+    const CLUMPS: usize = if cfg!(target_os = "android") { 7 } else { 10 };
+    const BLADE: f32 = if cfg!(target_os = "android") { 0.18 } else { 0.14 };
     let (hx, hz) = (3.5f32, 2.0f32);
     // the water itself is the glossy terrain under the paddy (scene.rs GroundPainter::gloss)
     // low bunds (little earth walls topped with grass) on the four sides
@@ -2243,15 +2247,15 @@ fn rice_paddy(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
         _ => (0.7, [0.92, 0.80, 0.36], Some([0.98, 0.88, 0.46])),
     };
     let mk = m.mark();
-    for row in 0..5 {
-        let z = (row as f32 / 4.0 - 0.5) * (hz * 2.0 - 0.8);
-        for k in 0..10 {
-            let x = (k as f32 / 9.0 - 0.5) * (hx * 2.0 - 0.7) + (f.r(k as f32 + row as f32 * 5.0) - 0.5) * 0.2;
+    for row in 0..ROWS {
+        let z = (row as f32 / (ROWS - 1) as f32 - 0.5) * (hz * 2.0 - 0.8);
+        for k in 0..CLUMPS {
+            let x = (k as f32 / (CLUMPS - 1) as f32 - 0.5) * (hx * 2.0 - 0.7) + (f.r(k as f32 + row as f32 * 5.0) - 0.5) * 0.2;
             let hh = h * (0.85 + f.r(k as f32 * 2.1 + row as f32) * 0.3);
             let b = Vec3::new(x, 0.0, z);
             // two crossed blades per clump
             // (normals point up, like grass: the blades catch the sky instead of going dark)
-            for (dx, dz) in [(0.14f32, 0.0f32), (0.0, 0.14)] {
+            for (dx, dz) in [(BLADE, 0.0f32), (0.0, BLADE)] {
                 m.tri_n(f.p_v(b - Vec3::new(dx, 0.0, dz)), f.p_v(b + Vec3::new(dx, 0.0, dz)), f.p_v(b + Vec3::new(dx * 0.3, hh, dz * 0.3)), Vec3::Y, rgb(shade(col, 0.92 + 0.1 * (k % 2) as f32)));
             }
             if let Some(hc) = head.filter(|_| k % 2 == row % 2) {
@@ -3162,94 +3166,51 @@ fn birch_trunk(m: &mut MeshBuilder, f: &Frame, base: Vec3, axis: Vec3, len: f32,
     }
 }
 
-/// Lumpy ellipsoid for birch twig masses, coloured per facet by its slope: snow lying on the
-/// upward faces, the lilac-grey twig haze on the sides and a darker underside
-fn twig_mass(m: &mut MeshBuilder, f: &Frame, c: Vec3, r: Vec3, twig: [f32; 3], seed: f32) {
-    const RINGS: usize = 4;
-    const SEGS: usize = 5;
+/// One slim, upswept spray of frosted twigs: a four-sided spindle from `from` along `d`
+fn twig_spray(m: &mut MeshBuilder, f: &Frame, from: Vec3, d: Vec3, len: f32, r: f32, twig: [f32; 3], seed: f32) {
+    let s1 = d.cross(Vec3::Y).normalize_or(Vec3::X);
+    let s2 = d.cross(s1).normalize_or_zero();
     let spin = h01(seed, 1.0) * TAU;
-    let mut pts = [[Vec3::ZERO; SEGS]; RINGS + 1];
-    for (ri, row) in pts.iter_mut().enumerate() {
-        let phi = ri as f32 / RINGS as f32 * PI;
-        for (si, p) in row.iter_mut().enumerate() {
-            let th = spin + (si as f32 + 0.5 * (ri % 2) as f32) / SEGS as f32 * TAU;
-            // break up the outline a little (poles stay put so the mass closes)
-            let j = if ri == 0 || ri == RINGS { 1.0 } else { 0.86 + 0.26 * h01(seed, (ri * SEGS + si) as f32 * 1.7) };
-            *p = c + Vec3::new(phi.sin() * th.cos() * r.x * j, phi.cos() * r.y, phi.sin() * th.sin() * r.z * j);
-        }
-    }
-    let snow = mix(SNOW, twig, 0.07);
-    let under = shade(twig, 0.8);
-    let mut face = |a: Vec3, b: Vec3, d: Vec3| {
-        let n = (b - a).cross(d - a).normalize_or_zero();
-        let col = if n.y > 0.2 {
-            snow
-        } else if n.y > 0.02 {
-            mix(twig, snow, 0.4)
-        } else if n.y < -0.35 {
-            under
-        } else {
-            twig
-        };
-        m.tri(f.p_v(a), f.p_v(b), f.p_v(d), rgb(col));
-    };
-    for ri in 0..RINGS {
-        for si in 0..SEGS {
-            let t = (si + 1) % SEGS;
-            let (a, b, cc, d) = (pts[ri][si], pts[ri][t], pts[ri + 1][t], pts[ri + 1][si]);
-            if ri != 0 {
-                face(a, b, d);
-            }
-            if ri != RINGS - 1 {
-                face(b, cc, d);
-            }
-        }
+    let ring: [Vec3; 4] = std::array::from_fn(|i| {
+        let (s, c) = (spin + i as f32 * FRAC_PI_2).sin_cos();
+        let r = r * (0.8 + 0.4 * h01(seed, i as f32 * 1.7 + 2.0));
+        from + d * (len * (0.36 + 0.14 * h01(seed, i as f32 * 2.3 + 5.0))) + (s1 * c + s2 * s) * r
+    });
+    let tip = from + d * len;
+    let snow = mix(SNOW, twig, 0.12);
+    for i in 0..4 {
+        let (a, b) = (ring[i], ring[(i + 1) % 4]);
+        // hoarfrost lies on whatever looks up; undersides and roots stay twig-coloured
+        let up = ((a + b) * 0.5 - from - d * (len * 0.43)).normalize_or_zero().y * 0.5 + 0.5;
+        m.tri(f.p_v(b), f.p_v(a), f.p_v(from), rgb(mix(shade(twig, 1.02), snow, 0.05 + 0.2 * up)));
+        m.tri(f.p_v(a), f.p_v(b), f.p_v(tip), rgb(mix(shade(twig, 1.08), snow, 0.3 + 0.6 * up)));
     }
 }
 
-/// Bare birch crown: a narrow oval of twig masses (a lilac-grey haze with snow on top)
-/// overlapping up the top of the trunk, staggered either side of it, plus a few bare branches
-/// reaching out below them
-fn birch_crown(m: &mut MeshBuilder, f: &Frame, base: Vec3, axis: Vec3, len: f32, twig: [f32; 3], bark: [f32; 3], seed: f32, masses: usize, girth: f32) {
+/// The airy winter crown: upswept sprays spiralling up the stem, wide at the bottom, a slim
+/// leader on top
+#[allow(clippy::too_many_arguments)]
+fn birch_crown(m: &mut MeshBuilder, f: &Frame, base: Vec3, axis: Vec3, len: f32, twig: [f32; 3], bark: [f32; 3], seed: f32, sprays: usize, girth: f32) {
     let spin = h01(seed, 21.0) * TAU;
     let branch_c = rgb(shade(bark, 0.62));
-    // bare lower branches: thin three-sided spikes angled up and out
-    for k in 0..2 {
-        let ht = 0.42 + 0.12 * k as f32 + 0.04 * h01(seed, k as f32 * 2.9);
-        let a = spin + 1.1 + k as f32 * 2.2;
+    for k in 0..sprays {
+        let t = k as f32 / (sprays - 1).max(1) as f32;
+        let j = h01(seed, k as f32 * 2.9);
+        let a = spin + k as f32 * 2.4 + j * 0.5;
         let out = Vec3::new(a.cos(), 0.0, a.sin());
-        let from = base + axis * (len * ht);
-        let to = from + (out * 1.0 + Vec3::Y * 0.9).normalize() * (1.4 + 0.8 * h01(seed, k as f32 * 7.1)) * girth;
-        let d = (to - from).normalize_or_zero();
-        let s1 = d.cross(Vec3::Y).normalize_or(Vec3::X);
-        let s2 = d.cross(s1).normalize_or_zero();
-        let r = 0.05 * girth;
-        let ring = [from + s1 * r, from + (s2 * 0.87 - s1 * 0.5) * r, from + (-s2 * 0.87 - s1 * 0.5) * r];
-        for i in 0..3 {
-            m.tri(f.p_v(ring[i]), f.p_v(ring[(i + 1) % 3]), f.p_v(to), branch_c);
+        let from = base + axis * (len * (0.4 + 0.5 * t + 0.03 * j));
+        let d = (out * (0.62 - 0.34 * t + 0.3 * h01(seed, k as f32 * 6.3)) + axis).normalize();
+        let l = (4.4 - 1.7 * t) * girth * (0.75 + 0.5 * j);
+        let col = shade(twig, 0.9 + 0.2 * h01(seed, k as f32 * 4.4));
+        // the bough shows below the lower sprays
+        let start = from + d * (0.55 * (1.0 - t));
+        if t < 0.6 {
+            let w = Vec3::new(-a.sin(), 0.0, a.cos()) * (0.055 * girth);
+            m.tri_n(f.p_v(from - w), f.p_v(from + w), f.p_v(from + d * (l * 0.5)), (out + Vec3::Y).normalize(), branch_c);
         }
+        twig_spray(m, f, start, d, l, (0.58 - 0.18 * t) * girth, col, seed + k as f32 * 13.0);
     }
-    for k in 0..masses {
-        let t = if masses > 1 { k as f32 / (masses - 1) as f32 } else { 1.0 };
-        let ht = 0.6 + 0.32 * t + 0.03 * (h01(seed, k as f32 * 2.9) - 0.5);
-        let a = spin + k as f32 * 2.6;
-        let out = Vec3::new(a.cos(), 0.0, a.sin());
-        let c = base + axis * (len * ht) + out * (0.45 - 0.25 * t) * girth;
-        let rx = (1.35 - 0.45 * t) * girth * (0.88 + 0.24 * h01(seed, k as f32 * 3.1));
-        let ry = (2.0 - 0.35 * t) * girth;
-        let col = shade(twig, 0.92 + 0.16 * h01(seed, k as f32 * 4.4));
-        twig_mass(m, f, c, Vec3::new(rx, ry, rx * (0.85 + 0.2 * h01(seed, k as f32 * 5.7))), col, seed + k as f32 * 13.0);
-        // bare twigs sticking up and out of the mass, so its outline is feathery, not cut like a gem
-        for j in 0..6 {
-            let a = spin + j as f32 * 1.0472 + k as f32 * 0.6;
-            let up = 0.1 + 0.75 * h01(seed, k as f32 * 6.1 + j as f32 * 1.3);
-            let d = Vec3::new(a.cos(), 0.0, a.sin());
-            let from = c + d * (rx * 0.5) + Vec3::Y * (ry * (up - 0.35));
-            let to = from + (d * 0.5 + Vec3::Y * 1.0).normalize() * (rx * (1.15 + 0.6 * h01(seed, j as f32 * 9.7 + k as f32)));
-            let w = Vec3::new(-a.sin(), 0.0, a.cos()) * (0.06 * girth);
-            m.tri_n(f.p_v(from - w), f.p_v(from + w), f.p_v(to), (d + Vec3::Y).normalize(), rgb(shade(col, 0.96 + 0.1 * up)));
-        }
-    }
+    twig_spray(m, f, base + axis * (len * 0.86), axis, 2.9 * girth, 0.3 * girth, twig, seed + 91.0);
 }
 
 /// Tall winter birch (~17 m at scale 1), see `PropKind::WinterBirch`
@@ -3263,12 +3224,12 @@ fn winter_birch(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let (b0, ax0, l0) = lean_axis(Vec3::new(if twin { -0.25 } else { 0.0 }, -0.4, 0.0), h, lean);
     birch_trunk(m, f, b0, ax0, l0, 0.23, 0.06, bark, f.seed, 6);
     let mk = m.mark();
-    birch_crown(m, f, b0, ax0, l0, twig, bark, f.seed, 3, 1.0);
+    birch_crown(m, f, b0, ax0, l0, twig, bark, f.seed, 10, 1.0);
     if twin {
         // a second, slimmer stem from the same stool, leaning the other way
         let (b1, ax1, l1) = lean_axis(Vec3::new(0.25, -0.4, 0.1), h * 0.84, -lean * 1.4 + Vec3::new(0.0, 0.0, 0.5));
         birch_trunk(m, f, b1, ax1, l1, 0.18, 0.05, bark, f.seed + 3.3, 4);
-        birch_crown(m, f, b1, ax1, l1, twig, bark, f.seed + 3.3, 2, 0.85);
+        birch_crown(m, f, b1, ax1, l1, twig, bark, f.seed + 3.3, 6, 0.85);
     }
     sway_up(m, mk, f.pos.y, h * 0.5 * f.s, h * 0.6 * f.s, 0.35);
     if p.variant % 4 == 3 {
@@ -3517,5 +3478,50 @@ fn cabin_festive(m: &mut MeshBuilder, f: &Frame, hx: f32, hz: f32, h: f32) {
             let sag = 0.16 * (1.0 - (2.0 * t - 1.0).powi(2));
             bulb(m, f, Vec3::new(x, ey - sag - 0.05, ez), 0.05, if (s + k) % 4 == 0 { GOLD } else { FAIRY });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::province::{barrel, stem};
+    use super::*;
+
+    /// Share of the triangles that look away from the segment a-b running through the shape.
+    /// Shapes wound inside out are lit wrongly: the shadow offset pushes them into themselves.
+    fn outward(m: &MeshBuilder, a: Vec3, b: Vec3) -> f32 {
+        let (mut good, mut all) = (0.0, 0.0);
+        for ch in &m.chunks {
+            for t in ch.indices.chunks(3) {
+                let p: Vec<Vec3> = t.iter().map(|&i| Vec3::from(ch.vertices[i as usize].pos)).collect();
+                let c = (p[0] + p[1] + p[2]) / 3.0;
+                let n = (p[1] - p[0]).cross(p[2] - p[0]);
+                let axis = a + (b - a) * ((c - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                all += 1.0;
+                if n.dot(c - axis) > 0.0 && n.dot(Vec3::from(ch.vertices[t[0] as usize].normal)) > 0.0 {
+                    good += 1.0;
+                }
+            }
+        }
+        good / all
+    }
+
+    #[test]
+    fn closed_shapes_face_outward() {
+        let f = Frame { base: Mat4::from_rotation_y(0.7), pos: Vec3::ZERO, s: 1.0, seed: 3.0 };
+        let at = |v: Vec3| f.base.transform_point3(v);
+        let grey = [0.5; 3];
+        let mut m = MeshBuilder::new();
+        lump(&mut m, &f, Vec3::ZERO, Vec3::new(1.0, 1.2, 1.0), 3, 7, grey, 1.0);
+        assert!(outward(&m, at(Vec3::Y * -0.3), at(Vec3::Y * 0.3)) > 0.97, "lump");
+        let mut m = MeshBuilder::new();
+        let d = Vec3::new(0.4, 1.0, 0.1).normalize();
+        twig_spray(&mut m, &f, Vec3::ZERO, d, 3.0, 0.5, grey, 2.0);
+        assert_eq!(outward(&m, at(Vec3::ZERO), at(d * 3.0)), 1.0, "twig_spray");
+        let mut m = MeshBuilder::new();
+        stem(&mut m, &f, &[(Vec3::ZERO, 0.3), (Vec3::Y * 2.0, 0.2)], 5, |_| grey);
+        assert_eq!(outward(&m, at(Vec3::ZERO), at(Vec3::Y * 2.0)), 1.0, "stem");
+        let mut m = MeshBuilder::new();
+        barrel(&mut m, &f, &[(-1.0, 1.0, 0.5, 0.5), (0.0, 1.0, 0.6, 0.6), (1.0, 1.0, 0.5, 0.5)], 8, |_| grey);
+        assert!(outward(&m, at(Vec3::new(0.0, 1.0, -0.6)), at(Vec3::new(0.0, 1.0, 0.6))) > 0.97, "barrel");
     }
 }

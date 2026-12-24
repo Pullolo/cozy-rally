@@ -11,6 +11,9 @@ physics. Everything (models, sounds, music) is generated in code.
 - Surfaces: gravel, tarmac, dirt, snow, ice, mud, sand, Mixed stages with smooth transitions
 - Rally pace notes with co-driver calls (N)
 - 13 biomes, shadows, bloom, wind, water, golden hour
+- Graphics settings Low / High / **Max** (PC, for a strong graphics card): soft contact shadows,
+  mirrored water, reflections on paint and wet roads, towering clouds with drifting
+  shadows, sun shafts, ambient occlusion, thick grass
 - World Championship: a new season of 8 rallies every time (random roads, surfaces, weather
   and night stages) against 9 rivals. One car, no restarts, damage carries over (the crew
   fixes only part of it after each stage),

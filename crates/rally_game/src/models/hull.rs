@@ -555,3 +555,44 @@ impl Hull {
         hp[3].x
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::models::{car_model, PAINTS};
+    use macroquad::math::Vec3;
+
+    /// Smoothed panel normals agree with the facets, stay unit length and never turn NaN, on
+    /// every car: a bad one shows as a black or flickering patch.
+    #[test]
+    fn car_normals_are_sound() {
+        for spec in rally_core::vehicle::car_specs() {
+            let c = car_model(&spec, PAINTS[0]);
+            for (part, m) in [("body", &c.body), ("wheel", &c.wheel), ("glass", &c.glass), ("head", &c.head_lights), ("brake", &c.brake_lights)] {
+                let (mut off, mut all) = (0usize, 0usize);
+                for ch in &m.chunks {
+                    for t in ch.indices.chunks(3) {
+                        let p: Vec<Vec3> = t.iter().map(|&i| Vec3::from(ch.vertices[i as usize].pos)).collect();
+                        let g = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+                        if g == Vec3::ZERO {
+                            continue;
+                        }
+                        all += 1;
+                        for &i in t {
+                            let v = &ch.vertices[i as usize];
+                            let n = Vec3::from(v.normal);
+                            assert!(Vec3::from(v.pos).is_finite() && n.is_finite(), "{} {part}: NaN", spec.name);
+                            assert!((n.length() - 1.0).abs() < 0.01, "{} {part}: normal length {}", spec.name, n.length());
+                            off += (n.dot(g).abs() < 0.3) as usize;
+                        }
+                    }
+                }
+                if part == "glass" {
+                    // windows only ever lean back, so the skin must look up there, not into the car
+                    let up = m.chunks.iter().flat_map(|c| &c.vertices).filter(|v| v.normal[1].abs() > 0.4);
+                    assert!(up.clone().all(|v| v.normal[1] > 0.0), "{}: the skin is inside out", spec.name);
+                }
+                assert!(off * 100 <= all, "{} {part}: {off} corners of {all} facets shaded sideways", spec.name);
+            }
+        }
+    }
+}

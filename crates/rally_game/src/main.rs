@@ -2546,8 +2546,6 @@ async fn main() {
     if let Ok(b) = std::env::var("COZY_BIOME") {
         app.setup.biome = b.parse().unwrap_or(0);
     }
-    // COZY_NIGHT=1: race setup set to night
-    app.setup.night = std::env::var("COZY_NIGHT").is_ok_and(|v| v == "1");
     // COZY_ROUTE=stage|loop picks the rally route (COZY_STAGE_LEN=0..2 the stage length)
     if let Ok(r) = std::env::var("COZY_ROUTE") {
         app.setup.route = if r.eq_ignore_ascii_case("stage") { 1 } else { 0 };

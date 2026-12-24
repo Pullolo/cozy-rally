@@ -5,7 +5,8 @@ use std::sync::OnceLock;
 static DEBUG_SKIP: OnceLock<String> = OnceLock::new();
 
 /// Debug/benchmark switch: `COZY_SKIP=props,detail,...` skips drawing those scene layers
-/// (sky, clouds, hills, terrain, water, road, structures, props, detail, pcf, shadows).
+/// (sky, clouds, hills, terrain, water, road, structures, props, detail, pcf; Max also far_shadow,
+/// mirror, fx).
 pub fn debug_skip(layer: &str) -> bool {
     let s = DEBUG_SKIP.get_or_init(|| std::env::var("COZY_SKIP").unwrap_or_default());
     !s.is_empty() && s.split(',').any(|x| x == layer)
