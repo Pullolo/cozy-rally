@@ -7,11 +7,17 @@
 //! `begin_frame` -> per viewport { `begin_shadow` .. casters .. `end_shadow`,
 //! `begin_scene` .. world .. `end_scene` } -> `finish_frame` (bloom/grade/composite to screen).
 //! `begin_3d`/`end_3d` still draw straight to the screen (menus, car preview).
+//!
+//! `Quality::Max` swaps in a second set of world/sky/water programs (`MaxGpu`) and adds two
+//! passes per viewport: a cached far shadow cascade (`begin_far_shadow`) and the mirrored
+//! scene for water (`begin_mirror`). If any of its shaders fails to compile, the frame falls
+//! back to High.
 use super::mesh::{MeshBuilder, Vertex};
 use super::post::{Grade, PostPipes, PostTargets, PxRect};
 use super::perf::{self, Sec};
 use super::shaders;
-use super::shadow::{light_view, ShadowMap, SHADOW_RADIUS};
+use super::maxfx::{self, PostView};
+use super::shadow::{far_light_view, light_view, ShadowMap, FAR_SHADOW_DEPTH, FAR_SHADOW_RADIUS, FAR_SHADOW_STEP, SHADOW_RADIUS};
 use super::quality::Quality;
 use macroquad::math::{Mat4, Vec3, Vec4};
 use macroquad::miniquad::*;
@@ -76,6 +82,35 @@ fn meta() -> ShaderMeta {
             ],
         },
     }
+}
+
+/// `base` without its alignment padding, followed by the uniforms a Max program adds. (Mat4 is
+/// 16-byte aligned, so the plain blocks end in padding that miniquad would read as data.)
+fn with_extra<T, const N: usize>(base: &T, used_bytes: usize, extra: &[f32]) -> [f32; N] {
+    let n = used_bytes / 4;
+    assert!(n + extra.len() == N && used_bytes <= std::mem::size_of::<T>());
+    let mut out = [0.0f32; N];
+    // SAFETY: every uniform block is repr(C) and made of f32s only up to `used_bytes`
+    out[..n].copy_from_slice(unsafe { std::slice::from_raw_parts(base as *const T as *const f32, n) });
+    out[n..].copy_from_slice(extra);
+    out
+}
+
+const WORLD_BYTES: usize = std::mem::offset_of!(Uniforms, light_col) + MAX_LIGHTS * 16;
+/// mat4 shadow_mat2, vec4 sky_a, sky_b, maxp
+const WORLD_EXTRA: usize = 16 + 12;
+const WATER_BYTES: usize = std::mem::offset_of!(WaterUniforms, params) + 16;
+
+fn meta_max() -> ShaderMeta {
+    let mut m = meta();
+    m.images.extend(["shadow_far".to_string(), "noise_tex".to_string()]);
+    m.uniforms.uniforms.extend([
+        UniformDesc::new("shadow_mat2", UniformType::Mat4),
+        UniformDesc::new("sky_a", UniformType::Float4),
+        UniformDesc::new("sky_b", UniformType::Float4),
+        UniformDesc::new("maxp", UniformType::Float4),
+    ]);
+    m
 }
 
 #[repr(C)]
@@ -160,6 +195,13 @@ fn water_meta() -> ShaderMeta {
             ],
         },
     }
+}
+
+fn water_meta_max() -> ShaderMeta {
+    let mut m = water_meta();
+    m.images.extend(["reflection".to_string(), "noise_tex".to_string()]);
+    m.uniforms.uniforms.push(UniformDesc::new("refl", UniformType::Float4));
+    m
 }
 
 pub struct GpuChunk {
@@ -321,6 +363,8 @@ impl WeatherLook {
 /// View matrices for one viewport
 #[derive(Clone, Copy, Debug)]
 pub struct View {
+    pub view: Mat4,
+    pub proj: Mat4,
     pub view_proj: Mat4,
     pub eye: Vec3,
     /// Frustum planes (xyz normal, w distance), pointing inward
@@ -339,7 +383,7 @@ impl View {
             let l = p.truncate().length();
             *p /= l;
         }
-        View { view_proj: vp, eye, planes }
+        View { view, proj, view_proj: vp, eye, planes }
     }
 
     pub fn aabb_visible(&self, min: Vec3, max: Vec3) -> bool {
@@ -360,6 +404,19 @@ impl View {
     pub fn forward(&self) -> Vec3 {
         self.planes[4].truncate().normalize_or_zero()
     }
+}
+
+/// What a surface is made of; only the Max programs look at it (grain, leaves, clear coat)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Material {
+    #[default]
+    Plain,
+    Ground,
+    Road,
+    /// scenery: everything that sways in the wind is treated as leaves
+    Props,
+    Paint,
+    Glass,
 }
 
 /// Draw style flags. Construct with `..Default::default()` — new fields get added over time.
@@ -387,11 +444,12 @@ pub struct DrawParams {
     pub vertex_gloss: bool,
     /// Upper limit for the fog amount (0 = none); for distant scenery with baked haze
     pub fog_max: f32,
+    pub material: Material,
 }
 
 impl Default for DrawParams {
     fn default() -> Self {
-        DrawParams { tint: [1.0; 4], unlit: 0.0, rim: 0.0, fog: true, gloss: 0.0, ao_y: [0.0, 0.0], depth_bias: 0.0, cast_shadow: true, receive_shadow: true, cull_dist: 0.0, vertex_gloss: false, fog_max: 0.0 }
+        DrawParams { tint: [1.0; 4], unlit: 0.0, rim: 0.0, fog: true, gloss: 0.0, ao_y: [0.0, 0.0], depth_bias: 0.0, cast_shadow: true, receive_shadow: true, cull_dist: 0.0, vertex_gloss: false, fog_max: 0.0, material: Material::Plain }
     }
 }
 
@@ -403,6 +461,8 @@ enum Target {
     Scene,
     /// shadow depth pass
     Shadow,
+    /// mirrored scene for water (Max)
+    Mirror,
 }
 
 struct ShadowState {
@@ -412,7 +472,67 @@ struct ShadowState {
     depth_bias: f32,
 }
 
+/// A viewport's far shadow cascade. The scenery in it stands still, so it is only redrawn
+/// once the camera has moved `FAR_SHADOW_STEP` metres.
+struct FarShadow {
+    map: ShadowMap,
+    mat: Mat4,
+    center: Vec3,
+    sun: Vec3,
+    /// which scene it shows (0 = nothing yet)
+    key: u64,
+}
+
+struct Mirror {
+    color: TextureId,
+    depth: TextureId,
+    pass: RenderPass,
+    w: u32,
+    h: u32,
+}
+
+impl Mirror {
+    fn new(ctx: &mut dyn RenderingBackend, w: u32, h: u32) -> Mirror {
+        let color = ctx.new_render_texture(TextureParams { format: TextureFormat::RGBA8, width: w, height: h, min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default() });
+        let depth = ctx.new_render_texture(TextureParams { format: super::post::depth_format(), width: w, height: h, min_filter: FilterMode::Nearest, mag_filter: FilterMode::Nearest, ..Default::default() });
+        let pass = ctx.new_render_pass(color, Some(depth));
+        Mirror { color, depth, pass, w, h }
+    }
+    fn delete(self, ctx: &mut dyn RenderingBackend) {
+        ctx.delete_render_pass(self.pass);
+        ctx.delete_texture(self.color);
+        ctx.delete_texture(self.depth);
+    }
+}
+
+/// Everything only `Quality::Max` needs; created the first time it is chosen
+struct MaxGpu {
+    opaque: Pipeline,
+    alpha: Pipeline,
+    overlay: Pipeline,
+    sky: Pipeline,
+    water: Pipeline,
+    noise: TextureId,
+    /// per viewport
+    far: Vec<Option<FarShadow>>,
+    /// the cascade the current viewport samples
+    far_now: Option<usize>,
+    mirror: Option<Mirror>,
+    /// the mirror image belongs to the viewport being drawn
+    mirror_ready: bool,
+}
+
 pub struct Gpu {
+    max: Option<MaxGpu>,
+    /// a Max shader failed on this driver: Max looks like High
+    max_broken: bool,
+    /// weather-adjusted sky of the current viewport (what glossy surfaces mirror)
+    sky_now: ([f32; 3], [f32; 3]),
+    /// 0..1 fair-weather cloud cover for Max's drawn sky
+    cloud_cover: f32,
+    post_view: PostView,
+    /// current scene viewport in target pixels
+    scene_rect: (i32, i32, i32, i32),
     pub opaque: Pipeline,
     pub alpha: Pipeline,
     /// Alpha-blended, no depth test (overlays)
@@ -517,41 +637,82 @@ fn world_attrs() -> [VertexAttribute; 3] {
     [VertexAttribute::new("in_pos", VertexFormat::Float3), VertexAttribute::new("in_normal", VertexFormat::Float3), VertexAttribute::new("in_color", VertexFormat::Byte4)]
 }
 
+/// The opaque / alpha / overlay pipelines of a world program
+fn world_pipelines(ctx: &mut dyn RenderingBackend, shader: ShaderId) -> [Pipeline; 3] {
+    let layout = [BufferLayout::default()];
+    let attrs = world_attrs();
+    let opaque = ctx.new_pipeline(&layout, &attrs, shader, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
+    let blend = Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha)));
+    // keep destination alpha (it carries the bloom mask in the scene target)
+    let keep_alpha = Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One));
+    let mut blended = |depth_test| ctx.new_pipeline(&layout, &attrs, shader, PipelineParams { depth_test, depth_write: false, cull_face: CullFace::Nothing, color_blend: blend, alpha_blend: keep_alpha, ..Default::default() });
+    [opaque, blended(Comparison::LessOrEqual), blended(Comparison::Always)]
+}
+
+fn solid_pipeline(ctx: &mut dyn RenderingBackend, shader: ShaderId) -> Pipeline {
+    ctx.new_pipeline(&[BufferLayout::default()], &world_attrs(), shader, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() })
+}
+
+impl MaxGpu {
+    fn new(ctx: &mut dyn RenderingBackend) -> Result<MaxGpu, String> {
+        let mut sh = |name: &str, vertex: &str, fragment: &str, meta: ShaderMeta| ctx.new_shader(ShaderSource::Glsl { vertex, fragment }, meta).map_err(|e| format!("{name}: {e:?}"));
+        let world = sh("world", shaders::WORLD_VS_MAX, shaders::WORLD_FS_MAX, meta_max())?;
+        let mut sm = sky_meta();
+        sm.images.push("noise_tex".to_string());
+        let sky = sh("sky", shaders::SKY_VS, shaders::SKY_FS_MAX, sm)?;
+        let water = sh("water", shaders::WATER_VS, shaders::WATER_FS_MAX, water_meta_max())?;
+        let [opaque, alpha, overlay] = world_pipelines(ctx, world);
+        Ok(MaxGpu {
+            opaque,
+            alpha,
+            overlay,
+            sky: solid_pipeline(ctx, sky),
+            water: solid_pipeline(ctx, water),
+            noise: maxfx::noise_texture(ctx),
+            far: Vec::new(),
+            far_now: None,
+            mirror: None,
+            mirror_ready: false,
+        })
+    }
+
+    /// Free the big targets (the player left Max)
+    fn release(&mut self, ctx: &mut dyn RenderingBackend) {
+        for f in self.far.drain(..).flatten() {
+            f.map.delete(ctx);
+        }
+        if let Some(m) = self.mirror.take() {
+            m.delete(ctx);
+        }
+        self.far_now = None;
+        self.mirror_ready = false;
+    }
+}
+
 impl Gpu {
     pub fn new() -> Gpu {
         let ctx = ctx();
         let shader = ctx
             .new_shader(ShaderSource::Glsl { vertex: shaders::WORLD_VS, fragment: shaders::WORLD_FS }, meta())
             .unwrap_or_else(|e| panic!("shader compile failed: {e:?}"));
-        let layout = [BufferLayout::default()];
-        let attrs = world_attrs();
-        let opaque = ctx.new_pipeline(&layout, &attrs, shader, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
-        let blend = Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha)));
-        // keep destination alpha (it carries the bloom mask in the scene target)
-        let keep_alpha = Some(BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One));
-        let alpha = ctx.new_pipeline(
-            &layout,
-            &attrs,
-            shader,
-            PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: false, cull_face: CullFace::Nothing, color_blend: blend, alpha_blend: keep_alpha, ..Default::default() },
-        );
-        let overlay = ctx.new_pipeline(
-            &layout,
-            &attrs,
-            shader,
-            PipelineParams { depth_test: Comparison::Always, depth_write: false, cull_face: CullFace::Nothing, color_blend: blend, alpha_blend: keep_alpha, ..Default::default() },
-        );
+        let [opaque, alpha, overlay] = world_pipelines(ctx, shader);
         let sh = ctx.new_shader(ShaderSource::Glsl { vertex: shaders::SHADOW_VS, fragment: shaders::SHADOW_FS }, shadow_meta()).unwrap_or_else(|e| panic!("shadow shader compile failed: {e:?}"));
-        let shadow_pipe = ctx.new_pipeline(&layout, &attrs, sh, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
+        let shadow_pipe = solid_pipeline(ctx, sh);
         let sky = ctx.new_shader(ShaderSource::Glsl { vertex: shaders::SKY_VS, fragment: shaders::SKY_FS }, sky_meta()).unwrap_or_else(|e| panic!("sky shader compile failed: {e:?}"));
-        let sky_pipe = ctx.new_pipeline(&layout, &attrs, sky, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
+        let sky_pipe = solid_pipeline(ctx, sky);
         let water = ctx.new_shader(ShaderSource::Glsl { vertex: shaders::WATER_VS, fragment: shaders::WATER_FS }, water_meta()).unwrap_or_else(|e| panic!("water shader compile failed: {e:?}"));
-        let water_pipe = ctx.new_pipeline(&layout, &attrs, water, PipelineParams { depth_test: Comparison::LessOrEqual, depth_write: true, cull_face: CullFace::Nothing, ..Default::default() });
+        let water_pipe = solid_pipeline(ctx, water);
         let stream = StreamRing::new(ctx);
         // packed depth 1.0 everywhere = never in shadow
         let white = ctx.new_texture_from_rgba8(1, 1, &[255, 255, 255, 255]);
         ctx.texture_set_filter(white, FilterMode::Nearest, MipmapFilterMode::None);
         Gpu {
+            max: None,
+            max_broken: false,
+            sky_now: ([0.45, 0.65, 0.9], [0.85, 0.9, 0.95]),
+            cloud_cover: 0.0,
+            post_view: PostView::default(),
+            scene_rect: (0, 0, 1, 1),
             opaque,
             alpha,
             overlay,
@@ -636,12 +797,39 @@ impl Gpu {
 
     // ------------------------------------------------------------------ frame structure
 
+    /// Create or free what only Max needs. Returns the quality to really use.
+    fn prepare_max(&mut self, q: Quality) -> Quality {
+        let ctx = ctx();
+        if !q.is_max() {
+            if let Some(m) = &mut self.max {
+                m.release(ctx);
+            }
+            return q;
+        }
+        if self.max.is_none() && !self.max_broken {
+            match MaxGpu::new(ctx) {
+                Ok(m) => self.max = Some(m),
+                Err(e) => {
+                    eprintln!("Max graphics are not available here, using High instead: {e}");
+                    self.max_broken = true;
+                }
+            }
+        }
+        if self.max_broken { Quality::High } else { q }
+    }
+
+    /// The Max programs draw the current target
+    fn use_max(&self) -> bool {
+        self.max.is_some() && self.frame_quality.is_max() && self.target == Target::Scene
+    }
+
     /// Start a 3D frame for the race view at quality `q` (usually `render::quality()`).
     /// Creates / resizes offscreen targets as needed. Returns true when shadows are on.
     pub fn begin_frame(&mut self, q: Quality) -> bool {
         unsafe {
             get_internal_gl().flush();
         }
+        let q = self.prepare_max(q);
         self.frame_quality = q;
         self.frame_viewports.clear();
         // dynamic resolution only applies to the offscreen (post-processed) path
@@ -663,20 +851,26 @@ impl Gpu {
             if self.post_pipes.is_none() {
                 self.post_pipes = Some(PostPipes::new(ctx));
             }
+            if q.is_max() {
+                if let Err(e) = self.post_pipes.as_mut().unwrap().prepare_max(ctx) {
+                    eprintln!("Max post effects are not available here: {e}");
+                }
+            }
             let (w, h) = macroquad::miniquad::window::screen_size();
             let (w, h) = ((w as u32).max(1), (h as u32).max(1));
-            let want_msaa = q == Quality::High && !self.msaa_broken;
-            let ok = self.post.as_ref().map_or(false, |p| p.w == w && p.h == h && (p.msaa == want_msaa || (want_msaa && !ctx.info().features.resolve_attachments)));
+            let want_msaa = q.msaa() && !self.msaa_broken;
+            let want_fx = q.is_max() && self.post_pipes.as_ref().is_some_and(|p| p.has_max());
+            let ok = self.post.as_ref().map_or(false, |p| p.w == w && p.h == h && p.has_fx() == want_fx && (p.msaa == want_msaa || (want_msaa && !ctx.info().features.resolve_attachments)));
             if !ok {
                 if let Some(p) = self.post.take() {
                     p.delete(ctx);
                 }
-                let mut t = PostTargets::new(ctx, w, h, want_msaa);
+                let mut t = PostTargets::new(ctx, w, h, want_msaa, want_fx);
                 if t.msaa && !framebuffer_complete(ctx, t.scene_pass) {
                     // some drivers refuse MSAA float depth: fall back to FXAA
                     t.delete(ctx);
                     self.msaa_broken = true;
-                    t = PostTargets::new(ctx, w, h, false);
+                    t = PostTargets::new(ctx, w, h, false, want_fx);
                 }
                 self.post = Some(t);
             }
@@ -707,6 +901,72 @@ impl Gpu {
         Some(lv)
     }
 
+    /// Max: start redrawing the far shadow cascade of viewport `vp` if the camera has moved on
+    /// (`key` = which scene is shown). Returns the light view to draw the scenery with, then
+    /// call `end_shadow`; `None` = the cascade is still good, or this quality has none.
+    pub fn begin_far_shadow(&mut self, vp: usize, view: &View, env: &Environment, key: u64) -> Option<View> {
+        if !self.frame_quality.is_max() || super::debug::debug_skip("far_shadow") {
+            return None;
+        }
+        let size = self.frame_quality.far_shadow_size();
+        let m = self.max.as_mut()?;
+        let ctx = ctx();
+        while m.far.len() <= vp {
+            m.far.push(None);
+        }
+        m.far_now = Some(vp);
+        let f = m.far[vp].get_or_insert_with(|| FarShadow { map: ShadowMap::new(ctx, size), mat: Mat4::IDENTITY, center: Vec3::ZERO, sun: Vec3::ZERO, key: 0 });
+        if f.key == key && f.sun == env.sun_dir && f.center.distance(view.eye) < FAR_SHADOW_STEP {
+            return None;
+        }
+        let lv = far_light_view(view.eye, env.sun_dir, size);
+        (f.key, f.sun, f.center, f.mat) = (key, env.sun_dir, view.eye, lv.view_proj);
+        perf::begin(Sec::Shadow);
+        perf::gpu_begin(0);
+        ctx.begin_pass(Some(f.map.pass), PassAction::Nothing);
+        ctx.apply_viewport(0, 0, size as i32, size as i32);
+        ctx.apply_scissor_rect(0, 0, size as i32, size as i32);
+        ctx.apply_pipeline(&self.shadow_pipe);
+        depth_mask_on();
+        ctx.clear(Some((1.0, 1.0, 1.0, 1.0)), Some(1.0), None);
+        self.target = Target::Shadow;
+        self.light_vp = lv.view_proj;
+        Some(lv)
+    }
+
+    /// Max: start drawing the scene mirrored in the water plane y = `level`. Returns the
+    /// mirrored view to draw with (then `end_mirror`), or `None` when there is nothing to do.
+    pub fn begin_mirror(&mut self, view: &View, level: f32) -> Option<View> {
+        if !self.frame_quality.is_max() || view.eye.y < level + 0.1 || super::debug::debug_skip("mirror") {
+            return None;
+        }
+        let m = self.max.as_mut()?;
+        let ctx = ctx();
+        let (w, h) = macroquad::miniquad::window::screen_size();
+        let (w, h) = ((w as u32 / 2).max(1), (h as u32 / 2).max(1));
+        if m.mirror.as_ref().is_some_and(|x| x.w != w || x.h != h) {
+            m.mirror.take().unwrap().delete(ctx);
+        }
+        let t = m.mirror.get_or_insert_with(|| Mirror::new(ctx, w, h));
+        perf::begin(Sec::Scene);
+        ctx.begin_pass(Some(t.pass), PassAction::Nothing);
+        ctx.apply_viewport(0, 0, w as i32, h as i32);
+        ctx.apply_scissor_rect(0, 0, w as i32, h as i32);
+        ctx.apply_pipeline(&self.opaque);
+        depth_mask_on();
+        ctx.clear(Some((0.0, 0.0, 0.0, 0.0)), Some(1.0), None);
+        self.target = Target::Mirror;
+        m.mirror_ready = true;
+        Some(maxfx::mirrored_view(view, level))
+    }
+
+    pub fn end_mirror(&mut self) {
+        depth_mask_on();
+        ctx().end_render_pass();
+        self.target = Target::Screen;
+        perf::end(Sec::Scene);
+    }
+
     pub fn end_shadow(&mut self) {
         let ctx = ctx();
         ctx.end_render_pass();
@@ -727,7 +987,7 @@ impl Gpu {
             ctx.begin_pass(Some(p.scene_pass), PassAction::Nothing);
             self.target = Target::Scene;
             let first = self.frame_viewports.is_empty();
-            self.frame_viewports.push(PxRect { x, y, w, h, speed: self.view_speed });
+            self.frame_viewports.push(PxRect { x, y, w, h, speed: self.view_speed, cam: self.post_view });
             if first && self.frame_scale < 0.999 {
                 // the unused part of the target must not hold stale pixels (bloom reads it)
                 ctx.apply_viewport(0, 0, p.w as i32, p.h as i32);
@@ -742,6 +1002,7 @@ impl Gpu {
             self.target = Target::Screen;
             (x, gl_y, w, h)
         };
+        self.scene_rect = (vx, vy, vw, vh);
         ctx.apply_viewport(vx, vy, vw, vh);
         ctx.apply_scissor_rect(vx, vy, vw, vh);
         ctx.apply_pipeline(&self.opaque);
@@ -753,6 +1014,9 @@ impl Gpu {
         depth_mask_on();
         let ctx = ctx();
         ctx.end_render_pass();
+        if let Some(m) = &mut self.max {
+            (m.mirror_ready, m.far_now) = (false, None);
+        }
         perf::gpu_end(1);
         perf::end(Sec::Scene);
     }
@@ -781,6 +1045,24 @@ impl Gpu {
     /// 0..1 high-speed factor of the next viewport (radial speed streaks in post; 0 = off)
     pub fn set_view_speed(&mut self, f: f32) {
         self.view_speed = f.clamp(0.0, 1.0);
+    }
+
+    /// Camera and sun of the next viewport for Max's post effects (occlusion, sun shafts).
+    /// Call after `set_weather`.
+    pub fn set_post_view(&mut self, view: &View, env: &Environment) {
+        let wl = self.weather;
+        let clear = (1.0 - 1.15 * wl.overcast).max(0.0) * (1.0 - wl.fog * 0.8).max(0.0) * (1.0 - wl.murk());
+        self.post_view = PostView::new(view, env.sun_dir, env.sun_color, env.night, clear);
+    }
+
+    /// Fair-weather cloud cover (0..1) of the sky the Max programs draw
+    pub fn set_cloud_cover(&mut self, c: f32) {
+        self.cloud_cover = c.clamp(0.0, 1.0);
+    }
+
+    /// The sky draws its own clouds (no cloud meshes needed)
+    pub fn sky_has_clouds(&self) -> bool {
+        self.frame_quality.is_max() && self.max.is_some()
     }
 
     /// Weather for the following draws (per viewport; reset by `finish_frame` / `begin_3d`)
@@ -815,7 +1097,7 @@ impl Gpu {
         };
         let out_mode = if blended {
             2.0
-        } else if self.target == Target::Scene {
+        } else if matches!(self.target, Target::Scene | Target::Mirror) {
             1.0
         } else {
             0.0
@@ -854,6 +1136,49 @@ impl Gpu {
         }
     }
 
+    /// Bind the world program for pipeline 0 opaque / 1 alpha / 2 overlay with its uniforms;
+    /// returns the textures its draws need.
+    fn apply_world(&self, view: &View, env: &Environment, model: Mat4, p: &DrawParams, pipeline: u8) -> Vec<TextureId> {
+        let ctx = ctx();
+        let max = if self.use_max() { self.max.as_ref() } else { None };
+        ctx.apply_pipeline(match (pipeline, max) {
+            (0, None) => &self.opaque,
+            (1, None) => &self.alpha,
+            (_, None) => &self.overlay,
+            (0, Some(m)) => &m.opaque,
+            (1, Some(m)) => &m.alpha,
+            (_, Some(m)) => &m.overlay,
+        });
+        if pipeline == 1 {
+            force_depth_test();
+        } else {
+            depth_mask_on();
+        }
+        let base = self.uniforms(view, env, model, p, pipeline != 0);
+        let Some(m) = max else {
+            ctx.apply_uniforms(UniformsSource::table(&base));
+            return vec![self.shadow_image()];
+        };
+        let far = m.far_now.and_then(|i| m.far.get(i)?.as_ref()).filter(|_| base.params2[2] > 0.0);
+        let wl = &self.weather;
+        let texel = 1.0 / self.frame_quality.far_shadow_size().max(1) as f32;
+        let texel_m = FAR_SHADOW_RADIUS * 2.0 * texel;
+        let (top, hor) = self.sky_now;
+        let clouds = if p.fog && p.receive_shadow { 0.42 * self.cloud_cover * (1.0 - env.night) * (1.0 - 1.4 * wl.overcast).max(0.0) } else { 0.0 };
+        let mut extra = [0.0f32; WORLD_EXTRA];
+        extra[..16].copy_from_slice(&far.map_or(Mat4::IDENTITY, |f| f.mat).to_cols_array());
+        // sky_a: zenith, cloud shadow strength; sky_b: horizon, material;
+        // maxp: far shadow texel (uv), its bias, on/off, near shadow texel (m)
+        extra[16..].copy_from_slice(&[
+            top[0], top[1], top[2], clouds,
+            hor[0], hor[1], hor[2], p.material as u8 as f32,
+            texel, (texel_m * 0.9 + 0.15) / (2.0 * FAR_SHADOW_DEPTH), if far.is_some() { 1.0 } else { 0.0 }, base.params4[0].max(1e-3),
+        ]);
+        let block: [f32; WORLD_BYTES / 4 + WORLD_EXTRA] = with_extra(&base, WORLD_BYTES, &extra);
+        ctx.apply_uniforms(UniformsSource::table(&block));
+        vec![self.shadow_image(), far.map_or(self.white, |f| f.map.color), m.noise]
+    }
+
     fn chunk_visible(view: &View, c: &GpuChunk, model: &Mat4, identity_rot: bool, cull_dist: f32) -> bool {
         let t = model.w_axis.truncate();
         if identity_rot {
@@ -882,23 +1207,16 @@ impl Gpu {
     pub fn draw(&mut self, mesh: &GpuMesh, view: &View, env: &Environment, model: Mat4, p: &DrawParams, alpha: bool) {
         let ctx = ctx();
         let shadow_pass = self.target == Target::Shadow;
-        if shadow_pass {
+        let images = if shadow_pass {
             if alpha || !p.cast_shadow || p.tint[3] < 0.99 {
                 return;
             }
             ctx.apply_pipeline(&self.shadow_pipe);
             ctx.apply_uniforms(UniformsSource::table(&ShadowUniforms { view_proj: view.view_proj, model, params: [0.0, 1.0, env.time, 0.0] }));
+            vec![]
         } else {
-            ctx.apply_pipeline(if alpha { &self.alpha } else { &self.opaque });
-            if alpha {
-                force_depth_test();
-            } else {
-                depth_mask_on();
-            }
-            let u = self.uniforms(view, env, model, p, alpha);
-            ctx.apply_uniforms(UniformsSource::table(&u));
-        }
-        let images = if shadow_pass { vec![] } else { vec![self.shadow_image()] };
+            self.apply_world(view, env, model, p, alpha as u8)
+        };
         let identity_rot = model.x_axis.truncate() == Vec3::X && model.y_axis.truncate() == Vec3::Y && model.z_axis.truncate() == Vec3::Z;
         for c in &mesh.chunks {
             if !Self::chunk_visible(view, c, &model, identity_rot, p.cull_dist) {
@@ -938,20 +1256,8 @@ impl Gpu {
             ctx.draw(0, ni as i32, 1);
             return;
         }
-        let pl = match pipeline {
-            0 => &self.opaque,
-            1 => &self.alpha,
-            _ => &self.overlay,
-        };
-        ctx.apply_pipeline(pl);
-        if pipeline == 1 {
-            force_depth_test();
-        } else {
-            depth_mask_on();
-        }
-        let u = self.uniforms(view, env, model, p, pipeline != 0);
-        ctx.apply_uniforms(UniformsSource::table(&u));
-        ctx.apply_bindings(&Bindings { vertex_buffers: vec![svb], index_buffer: sib, images: vec![self.shadow_image()] });
+        let images = self.apply_world(view, env, model, p, pipeline);
+        ctx.apply_bindings(&Bindings { vertex_buffers: vec![svb], index_buffer: sib, images });
         ctx.draw(0, ni as i32, 1);
         depth_mask_on();
     }
@@ -969,11 +1275,15 @@ impl Gpu {
             return;
         }
         let ctx = ctx();
-        ctx.apply_pipeline(&self.sky_pipe);
+        // (the mirror image wants the clouds too)
+        let max = if self.use_max() || self.target == Target::Mirror { self.max.as_ref() } else { None };
+        ctx.apply_pipeline(max.map_or(&self.sky_pipe, |m| &m.sky));
         depth_mask_on();
+        let images: Vec<TextureId> = max.iter().map(|m| m.noise).collect();
         let wl = self.weather;
         let env = &wl.apply(env);
         let (sky_top, sky_horizon) = wl.sky(env, sky_top, sky_horizon);
+        self.sky_now = (sky_top, sky_horizon);
         let u = SkyUniforms {
             view_proj: view.view_proj,
             model: Mat4::from_translation(view.eye),
@@ -982,13 +1292,13 @@ impl Gpu {
             fog_color: env.fog_color,
             sun_dir: env.sun_dir.to_array(),
             sun_color: env.sun_color,
-            params: [if self.target == Target::Scene { 1.0 } else { 0.0 }, 0.0011, (1.0 - 0.95 * wl.overcast).max(0.0) * (1.0 - wl.murk()), env.time],
+            params: [if self.target == Target::Screen { 0.0 } else { 1.0 }, 0.0011, (1.0 - 0.95 * wl.overcast).max(0.0) * (1.0 - wl.murk()), env.time],
             params2: [wl.overcast, wl.flash, wl.precip, env.night],
-            params3: [env.aurora, 0.0, 0.0, 0.0],
+            params3: [env.aurora, self.cloud_cover, 0.0, 0.0],
         };
         ctx.apply_uniforms(UniformsSource::table(&u));
         for c in &mesh.chunks {
-            ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });
+            ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: images.clone() });
             ctx.draw(0, c.count, 1);
         }
     }
@@ -999,7 +1309,8 @@ impl Gpu {
             return;
         }
         let ctx = ctx();
-        ctx.apply_pipeline(&self.water_pipe);
+        let max = if self.use_max() { self.max.as_ref() } else { None };
+        ctx.apply_pipeline(max.map_or(&self.water_pipe, |m| &m.water));
         depth_mask_on();
         let env = &self.weather.apply(env);
         let sky_color = if self.weather.is_clear() { sky_color } else { let (t, h) = self.weather.sky(env, sky_color, env.fog_color); [(t[0] + h[0]) * 0.5, (t[1] + h[1]) * 0.5, (t[2] + h[2]) * 0.5] };
@@ -1014,12 +1325,25 @@ impl Gpu {
             shallow,
             params: [env.fog_density, if self.target == Target::Scene { 1.0 } else { 0.0 }, env.time, 0.09],
         };
-        ctx.apply_uniforms(UniformsSource::table(&u));
+        let images = match max {
+            Some(m) => {
+                let img = m.mirror.as_ref().filter(|_| m.mirror_ready);
+                let (x, y, w, h) = self.scene_rect;
+                let refl = if img.is_some() { [x as f32, y as f32, 1.0 / w.max(1) as f32, 1.0 / h.max(1) as f32] } else { [0.0; 4] };
+                let block: [f32; WATER_BYTES / 4 + 4] = with_extra(&u, WATER_BYTES, &refl);
+                ctx.apply_uniforms(UniformsSource::table(&block));
+                vec![img.map_or(self.white, |t| t.color), m.noise]
+            }
+            None => {
+                ctx.apply_uniforms(UniformsSource::table(&u));
+                vec![]
+            }
+        };
         for c in &mesh.chunks {
             if !view.aabb_visible(c.min - Vec3::Y, c.max + Vec3::Y) {
                 continue;
             }
-            ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: vec![] });
+            ctx.apply_bindings(&Bindings { vertex_buffers: vec![c.vb], index_buffer: c.ib, images: images.clone() });
             ctx.draw(0, c.count, 1);
         }
     }
@@ -1031,4 +1355,21 @@ fn framebuffer_complete(ctx: &mut dyn RenderingBackend, pass: RenderPass) -> boo
     let status = unsafe { macroquad::miniquad::gl::glCheckFramebufferStatus(macroquad::miniquad::gl::GL_FRAMEBUFFER) };
     ctx.end_render_pass();
     status == macroquad::miniquad::gl::GL_FRAMEBUFFER_COMPLETE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn floats(m: &ShaderMeta) -> usize {
+        m.uniforms.uniforms.iter().map(|u| u.uniform_type.size() / 4 * u.array_count).sum()
+    }
+
+    #[test]
+    fn uniform_blocks_match_their_layouts() {
+        assert_eq!(floats(&meta()), WORLD_BYTES / 4);
+        assert_eq!(floats(&meta_max()), WORLD_BYTES / 4 + WORLD_EXTRA);
+        assert_eq!(floats(&water_meta()), WATER_BYTES / 4);
+        assert_eq!(floats(&water_meta_max()), WATER_BYTES / 4 + 4);
+    }
 }

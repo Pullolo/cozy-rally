@@ -2,7 +2,7 @@
 //! structures, props (with baked ground AO), ground detail (grass tufts, flowers, pebbles),
 //! stylised water, sky dome + clouds and layered distant hills. Also the per-biome look
 //! (colour grade) and the scene draw passes (shadow casters / opaque / transparent).
-use super::gpu::{DrawParams, Environment, Gpu, GpuMesh, View};
+use super::gpu::{DrawParams, Environment, Gpu, GpuMesh, Material, View};
 use super::mesh::{mix, rgb, rgba, shade, sway, MeshBuilder, MeshChunk, Vertex};
 use super::post::Grade;
 use crate::models;
@@ -13,6 +13,8 @@ use rally_core::rng::{hash2, Rng};
 use rally_core::surface::Surface;
 use rally_core::track::{PropKind, Track, SHOULDER};
 use std::collections::HashMap;
+
+static SCENE_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct Scene {
     /// terrain tiles with distance LOD
@@ -41,6 +43,8 @@ pub struct Scene {
     pub grade: Grade,
     pub biome: Biome,
     pub time_of_day: TimeOfDay,
+    /// unique per built scene (tells cached render targets apart)
+    pub key: u64,
 }
 
 /// Draw distance for ground detail (metres)
@@ -2051,6 +2055,95 @@ impl Scene {
             },
             time_of_day: tod,
             biome: track.biome,
+            key: SCENE_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    /// Fair-weather cloud cover of the sky Max draws (the puffs of `clouds_mesh` otherwise)
+    fn cloud_cover(&self) -> f32 {
+        match self.biome {
+            Biome::Desert => 0.22,
+            Biome::CottonSavanna => 0.42,
+            Biome::Croatia => 0.38,
+            Biome::Philippines | Biome::RiceTerraces | Biome::Coast => 0.60,
+            Biome::Taiga | Biome::BirchForest => 0.40,
+            _ => 0.52,
+        }
+    }
+
+    /// Water level if any of the water can be seen in `view` (worth a mirror image)
+    pub fn mirror_level(&self, view: &View) -> Option<f32> {
+        let level = self.water_level?;
+        let near = |c: &super::gpu::GpuChunk| view.eye.clamp(c.min, c.max).distance(view.eye) < 700.0;
+        self.water.as_ref()?.chunks.iter().any(|c| near(c) && view.aabb_visible(c.min, c.max)).then_some(level)
+    }
+
+    /// What the water mirrors: everything but the ground right at the camera's feet
+    /// (`view` = the mirrored view, `cam_eye` = the real camera for the LOD choice)
+    pub fn draw_mirrored(&self, gpu: &mut Gpu, view: &View, cam_eye: Vec3) {
+        let env = self.env;
+        gpu.set_cloud_cover(self.cloud_cover());
+        gpu.draw_sky(&self.sky, view, &env, self.sky_top, self.sky_horizon);
+        self.draw_hills(gpu, view);
+        self.draw_terrain(gpu, view, cam_eye, 1);
+        gpu.draw(&self.road, view, &env, Mat4::IDENTITY, &DrawParams { vertex_gloss: true, cast_shadow: false, ..Default::default() }, false);
+        gpu.draw(&self.structures, view, &env, Mat4::IDENTITY, &DrawParams { rim: 0.3, ..Default::default() }, false);
+        self.draw_props(gpu, view, cam_eye, &DrawParams { rim: 0.35, ..Default::default() });
+    }
+
+    /// Casters of the far shadow cascade: hills and scenery, no cars
+    pub fn draw_far_casters(&self, gpu: &mut Gpu, light: &View, cam_eye: Vec3) {
+        self.draw_terrain(gpu, light, cam_eye, 1);
+        self.draw_shadow_casters(gpu, light, cam_eye);
+    }
+
+    fn draw_hills(&self, gpu: &mut Gpu, view: &View) {
+        // the far hills always show through normal haze, but not through thick fog
+        let env = &self.env;
+        let fog_max = 0.62 + 0.38 * gpu.weather().murk();
+        gpu.draw(&self.hills, view, env, Mat4::IDENTITY, &DrawParams { unlit: 0.6 * (1.0 - 0.85 * env.night), fog: true, fog_max, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
+    }
+
+    /// Terrain tiles around `lod_eye`; `min_lod` > 0 skips the finest meshes (mirror, shadows)
+    fn draw_terrain(&self, gpu: &mut Gpu, view: &View, lod_eye: Vec3, min_lod: usize) {
+        let env = self.env;
+        // rice terraces: the terrain carries per-triangle gloss in vertex alpha (flooded paddies)
+        let terrain_p = DrawParams { vertex_gloss: self.biome == Biome::RiceTerraces, material: Material::Ground, ..Default::default() };
+        // nothing beyond the (weather-adjusted) fog wall
+        let fog = gpu.weather().apply(&env).fog_density;
+        let fog_out = if fog > 0.0 { 2.7 / fog } else { 1.0e5 };
+        let mut vis: Vec<(f32, usize)> = Vec::with_capacity(96);
+        for st in &self.terrain.supers {
+            if !view.aabb_visible(st.min, st.max) {
+                continue;
+            }
+            let d = lod_eye.clamp(st.min, st.max).distance(lod_eye);
+            if d > fog_out && !super::perf_legacy() {
+                continue;
+            }
+            if d > SUPER_DIST && !super::perf_legacy() {
+                gpu.draw(&st.far, view, &env, Mat4::IDENTITY, &terrain_p, false);
+                continue;
+            }
+            for &i in &st.tiles {
+                let t = &self.terrain.tiles[i];
+                if view.aabb_visible(t.min, t.max) {
+                    vis.push((lod_eye.clamp(t.min, t.max).distance(lod_eye), i));
+                }
+            }
+        }
+        vis.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for (d, i) in vis {
+            if d > fog_out && !super::perf_legacy() {
+                continue;
+            }
+            let t = &self.terrain.tiles[i];
+            let want = if super::perf_legacy() || d < TERRAIN_LOD_DIST[0] { 0 } else if d < TERRAIN_LOD_DIST[1] { 1 } else { 2 };
+            let want = want.max(min_lod);
+            // finest available LOD at or above the wanted one
+            if let Some(m) = (want..3).chain((0..want).rev()).find_map(|l| t.lods[l].as_ref()) {
+                gpu.draw(m, view, &env, Mat4::IDENTITY, &terrain_p, false);
+            }
         }
     }
 
@@ -2066,68 +2159,30 @@ impl Scene {
     pub fn draw_opaque(&self, gpu: &mut Gpu, view: &View) {
         let env = self.env;
         let skip = super::debug_skip;
+        gpu.set_cloud_cover(self.cloud_cover());
         if !skip("sky") {
             gpu.draw_sky(&self.sky, view, &env, self.sky_top, self.sky_horizon);
         }
-        let far = DrawParams { fog: false, cast_shadow: false, receive_shadow: false, ..Default::default() };
-        let drift = Mat4::from_translation(Vec3::new(view.eye.x, 0.0, view.eye.z)) * Mat4::from_rotation_y(env.time * 0.004);
-        if !skip("clouds") {
+        if !skip("clouds") && !gpu.sky_has_clouds() {
             // fair-weather puffs melt into the overcast deck (pale, flat) and vanish under it
+            let drift = Mat4::from_translation(Vec3::new(view.eye.x, 0.0, view.eye.z)) * Mat4::from_rotation_y(env.time * 0.004);
             let oc = gpu.weather().overcast;
             if oc < 0.55 {
                 let t = oc / 0.55;
                 // moonlit puffs at night: dark blue-grey shapes against the stars
                 let g = (1.0 - 0.12 * t) * (1.0 - 0.86 * env.night);
-                gpu.draw(&self.clouds, view, &env, drift, &DrawParams { unlit: 0.55 + 0.45 * t, tint: [g, g * 1.02, g * (1.0 + 0.3 * env.night), 1.0], ..far }, false);
+                gpu.draw(&self.clouds, view, &env, drift, &DrawParams { unlit: 0.55 + 0.45 * t, tint: [g, g * 1.02, g * (1.0 + 0.3 * env.night), 1.0], fog: false, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
             }
         }
         if !skip("hills") {
-            // the far hills always show through normal haze, but not through thick fog
-            let fog_max = 0.62 + 0.38 * gpu.weather().murk();
-            gpu.draw(&self.hills, view, &env, Mat4::IDENTITY, &DrawParams { unlit: 0.6 * (1.0 - 0.85 * env.night), fog: true, fog_max, ..far }, false);
+            self.draw_hills(gpu, view);
         }
         let ground = DrawParams { cast_shadow: false, ..Default::default() };
-        // rice terraces: the terrain carries per-triangle gloss in vertex alpha (flooded paddies)
-        let terrain_p = DrawParams { vertex_gloss: self.biome == Biome::RiceTerraces, ..ground };
         if let Some(a) = &self.apron {
             gpu.draw(a, view, &env, Mat4::IDENTITY, &DrawParams { receive_shadow: false, ..ground }, false);
         }
         if !skip("terrain") {
-            // nothing beyond the (weather-adjusted) fog wall
-            let fog = gpu.weather().apply(&env).fog_density;
-            let fog_out = if fog > 0.0 { 2.7 / fog } else { 1.0e5 };
-            let mut vis: Vec<(f32, usize)> = Vec::with_capacity(96);
-            for st in &self.terrain.supers {
-                if !view.aabb_visible(st.min, st.max) {
-                    continue;
-                }
-                let d = view.eye.clamp(st.min, st.max).distance(view.eye);
-                if d > fog_out && !super::perf_legacy() {
-                    continue;
-                }
-                if d > SUPER_DIST && !super::perf_legacy() {
-                    gpu.draw(&st.far, view, &env, Mat4::IDENTITY, &terrain_p, false);
-                    continue;
-                }
-                for &i in &st.tiles {
-                    let t = &self.terrain.tiles[i];
-                    if view.aabb_visible(t.min, t.max) {
-                        vis.push((view.eye.clamp(t.min, t.max).distance(view.eye), i));
-                    }
-                }
-            }
-            vis.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            for (d, i) in vis {
-                if d > fog_out && !super::perf_legacy() {
-                    continue;
-                }
-                let t = &self.terrain.tiles[i];
-                let want = if super::perf_legacy() { 0 } else if d < TERRAIN_LOD_DIST[0] { 0 } else if d < TERRAIN_LOD_DIST[1] { 1 } else { 2 };
-                // finest available LOD at or above the wanted one
-                if let Some(m) = (want..3).chain((0..want).rev()).find_map(|l| t.lods[l].as_ref()) {
-                    gpu.draw(m, view, &env, Mat4::IDENTITY, &terrain_p, false);
-                }
-            }
+            self.draw_terrain(gpu, view, view.eye, 0);
         }
         if !skip("water") {
             if let Some(w) = &self.water {
@@ -2135,16 +2190,16 @@ impl Scene {
             }
         }
         if !skip("road") {
-            gpu.draw(&self.road, view, &env, Mat4::IDENTITY, &DrawParams { depth_bias: ROAD_BIAS, vertex_gloss: true, ..ground }, false);
+            gpu.draw(&self.road, view, &env, Mat4::IDENTITY, &DrawParams { depth_bias: ROAD_BIAS, vertex_gloss: true, material: Material::Road, ..ground }, false);
         }
         if !skip("structures") {
             gpu.draw(&self.structures, view, &env, Mat4::IDENTITY, &DrawParams { rim: 0.3, ..Default::default() }, false);
         }
         if !skip("props") {
-            self.draw_props(gpu, view, view.eye, &DrawParams { rim: 0.35, ..Default::default() });
+            self.draw_props(gpu, view, view.eye, &DrawParams { rim: 0.35, material: Material::Props, ..Default::default() });
         }
         if !skip("detail") {
-            gpu.draw(&self.detail, view, &env, Mat4::IDENTITY, &DrawParams { cull_dist: DETAIL_DIST, ..ground }, false);
+            gpu.draw(&self.detail, view, &env, Mat4::IDENTITY, &DrawParams { cull_dist: DETAIL_DIST, material: Material::Props, ..ground }, false);
         }
     }
 

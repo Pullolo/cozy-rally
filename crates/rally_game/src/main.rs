@@ -1667,7 +1667,7 @@ impl App {
         ly += step;
         let d = selector(&mut self.focus, "Graphics", st.quality.name(), lx, ly, cw, rh, SKY);
         if d != 0 {
-            st.quality = if st.quality == settings::Quality::High { settings::Quality::Low } else { settings::Quality::High };
+            st.quality = st.quality.step(d);
         }
         ly += step;
         toggle(&mut self.focus, "Show FPS", &mut st.show_fps, lx, ly, cw, rh, SKY);

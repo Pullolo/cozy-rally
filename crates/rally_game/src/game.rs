@@ -5,7 +5,7 @@ use crate::fx::Fx;
 use crate::input::{PlayerInput, Scheme};
 use crate::models::{car_model, PAINTS};
 use crate::render::perf::{self, Sec};
-use crate::render::gpu::{DrawParams, Gpu, GpuMesh, View};
+use crate::render::gpu::{DrawParams, Gpu, GpuMesh, Material, View};
 use crate::render::mesh::{rgba, Vertex};
 use crate::render::scene::Scene;
 use macroquad::math::{Mat4, Quat, Vec3};
@@ -448,6 +448,12 @@ impl RaceSession {
                 None => gpu.set_lights(&[]),
             }
             gpu.set_weather(look);
+            if !inset {
+                if let Some(light) = gpu.begin_far_shadow(i, &view, &self.scene.env, self.scene.key) {
+                    self.scene.draw_far_casters(gpu, &light, view.eye);
+                    gpu.end_shadow();
+                }
+            }
             if shadows && !inset {
                 if let Some(light) = gpu.begin_shadow(&view, &self.scene.env) {
                     self.scene.draw_shadow_casters(gpu, &light, view.eye);
@@ -456,6 +462,14 @@ impl RaceSession {
                 }
             }
             gpu.set_view_speed(if inset { 0.0 } else { self.players.get(i).map_or(0.0, |p| p.cam.speed_fx) });
+            if !inset {
+                if let Some(m) = self.scene.mirror_level(&view).and_then(|l| gpu.begin_mirror(&view, l)) {
+                    self.scene.draw_mirrored(gpu, &m, view.eye);
+                    self.draw_cars(gpu, &m);
+                    gpu.end_mirror();
+                }
+            }
+            gpu.set_post_view(&view, &self.scene.env);
             gpu.begin_scene((vp.x * dpi) as i32, (vp.y * dpi) as i32, (vp.w * dpi) as i32, (vp.h * dpi) as i32);
             self.scene.draw_opaque(gpu, &view);
             self.draw_cars(gpu, &view);
@@ -509,6 +523,7 @@ impl RaceSession {
                 gloss: 0.65,
                 ao_y: [-he.y * 0.9, he.y * 0.4],
                 tint: if blink { [1.3, 1.3, 1.3, 1.0] } else { [1.0; 4] },
+                material: Material::Paint,
                 ..Default::default()
             };
             let m = Mat4::from_rotation_translation(rot, pos);
@@ -545,7 +560,7 @@ impl RaceSession {
                 gpu.draw(&cr.reverse_lights, view, &env, m, &lamp([1.6, 1.6, 1.6, 1.0]), false);
             }
             // translucent glass last so the drivers show through (with a sky/sun glint)
-            gpu.draw(&cr.glass, view, &env, m, &DrawParams { rim: 0.8, gloss: 0.8, ..Default::default() }, true);
+            gpu.draw(&cr.glass, view, &env, m, &DrawParams { rim: 0.8, gloss: 0.8, material: Material::Glass, ..Default::default() }, true);
         }
     }
 

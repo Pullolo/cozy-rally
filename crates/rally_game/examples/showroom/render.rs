@@ -6,6 +6,8 @@ pub mod dynres;
 pub mod debug;
 #[path = "../../src/render/gpu.rs"]
 pub mod gpu;
+#[path = "../../src/render/maxfx.rs"]
+pub mod maxfx;
 #[path = "../../src/render/mesh.rs"]
 pub mod mesh;
 #[path = "../../src/render/perf.rs"]

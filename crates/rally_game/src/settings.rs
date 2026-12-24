@@ -8,6 +8,8 @@ use std::sync::RwLock;
 pub enum Quality {
     Low,
     High,
+    /// Everything on (strong PC graphics cards): not offered on phones
+    Max,
 }
 
 impl Quality {
@@ -15,7 +17,25 @@ impl Quality {
         match self {
             Quality::Low => "Low",
             Quality::High => "High",
+            Quality::Max => "Max",
         }
+    }
+
+    /// The choices this device offers, in menu order
+    pub fn choices() -> &'static [Quality] {
+        if crate::platform::MOBILE { &[Quality::Low, Quality::High] } else { &[Quality::Low, Quality::High, Quality::Max] }
+    }
+
+    /// Step through the choices (wraps round; `d` = -1 / +1)
+    pub fn step(self, d: i32) -> Quality {
+        let c = Quality::choices();
+        let i = c.iter().position(|q| *q == self).unwrap_or(0) as i32;
+        c[(i + d).rem_euclid(c.len() as i32) as usize]
+    }
+
+    /// Setting file name (case ignored); unknown names mean High, as in older versions
+    fn from_name(name: &str) -> Quality {
+        Quality::choices().iter().copied().find(|q| q.name().eq_ignore_ascii_case(name)).unwrap_or(Quality::High)
     }
 }
 
@@ -167,7 +187,7 @@ fn parse(text: &str) -> Settings {
             "car_circuit" => s.car_circuit = v.parse::<usize>().unwrap_or(s.car_circuit),
             "racing_line" => s.racing_line = v.parse::<usize>().unwrap_or(s.racing_line).min(RACING_LINE_NAMES.len() - 1),
             "touch_steer" => s.touch_steer = v.parse::<usize>().unwrap_or(0).min(crate::touch::STEER_NAMES.len() - 1),
-            "quality" => s.quality = if v.eq_ignore_ascii_case("low") { Quality::Low } else { Quality::High },
+            "quality" => s.quality = Quality::from_name(v),
             "rally_route" => s.rally_route = v.parse::<usize>().unwrap_or(0).min(1),
             "stage_len" => s.stage_len = v.parse::<usize>().unwrap_or(s.stage_len),
             "weather" => s.weather = v.parse::<usize>().unwrap_or(0),
@@ -239,6 +259,17 @@ mod tests {
         assert_eq!(parse("garbage\nmaster=nan\nassists=99"), Settings { assists: 3, ..Settings::DEFAULT });
         // a settings file from before window modes: fullscreen=true is Fullscreen
         assert_eq!(parse("fullscreen=true").display, crate::display::FULLSCREEN);
+    }
+
+    #[test]
+    fn quality_names_and_steps() {
+        for &q in Quality::choices() {
+            let s = Settings { quality: q, ..Settings::DEFAULT };
+            assert_eq!(parse(&serialize(&s)).quality, q);
+            assert_eq!(q.step(1).step(-1), q);
+        }
+        assert_eq!(parse("quality=nonsense").quality, Quality::High);
+        assert_eq!(Quality::Low.step(-1), *Quality::choices().last().unwrap());
     }
 }
 
