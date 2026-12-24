@@ -25,8 +25,9 @@ use serde::{Deserialize, Serialize};
 
 /// Bump whenever a message layout changes; mismatching clients are refused with a clear reason.
 /// 9: TrackParams::special (event races); 10: RaceSettings::message; 12: Biome::Croatia;
-/// 13: Biome::BirchForest; 14: online championships
-pub const PROTOCOL_VERSION: u32 = 14;
+/// 13: Biome::BirchForest; 14: online championships; 15: more scenery in the Philippine biomes
+/// (same track, new solid props)
+pub const PROTOCOL_VERSION: u32 = 15;
 pub const DEFAULT_PORT: u16 = 27420;
 pub const MAX_PLAYERS: usize = 4;
 /// Snapshot send rate per client

@@ -8,6 +8,11 @@ use rally_core::biome::{Biome, BiomeStyle};
 use rally_core::track::{Prop, PropKind};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+// (an explicit path: the showroom example loads this file from another directory)
+#[path = "province.rs"]
+mod province;
+pub use province::{far_palm, PAROL_STAR};
+
 const WOOD: [f32; 3] = [0.62, 0.45, 0.30];
 const WOOD_D: [f32; 3] = [0.45, 0.32, 0.22];
 const CREAM: [f32; 3] = [0.98, 0.94, 0.84];
@@ -145,6 +150,46 @@ fn litter(m: &mut MeshBuilder, f: &Frame, r: f32, col: [f32; 3], ground: [f32; 3
     }
 }
 
+/// A clump of leaves: an uneven rounded lump whose facets are lighter and warmer on top and
+/// deeper underneath. `rows` bands of `segs` facets; costs the same as a `blob` of as many
+/// triangles, but doesn't look turned on a lathe.
+#[allow(clippy::too_many_arguments)]
+fn lump(m: &mut MeshBuilder, f: &Frame, c: Vec3, r: Vec3, rows: usize, segs: usize, col: [f32; 3], salt: f32) {
+    let ring = |k: usize, i: usize| {
+        let phi = k as f32 / (rows + 1) as f32 * PI;
+        // every other ring is turned half a step, so the facets are triangles, not boxes
+        let th = (i as f32 + 0.5 * (k % 2) as f32) / segs as f32 * TAU + salt;
+        let q = i % segs;
+        let bump = 0.88 + 0.26 * h01(f.seed + salt * 3.7 + k as f32 * 1.9, q as f32 * 2.3 + 0.7);
+        Vec3::new(phi.sin() * th.cos(), phi.cos(), phi.sin() * th.sin()) * bump
+    };
+    let mut tri = |a: Vec3, b: Vec3, d: Vec3| {
+        let up = ((a.y + b.y + d.y) / 3.0).clamp(-1.0, 1.0);
+        let t = up * 0.5 + 0.5;
+        // cool and deep at the bottom, sunlit yellow-green (or paler) at the top
+        let k = 0.74 + 0.36 * t;
+        let cc = [col[0] * k * (0.94 + 0.10 * t), col[1] * k, col[2] * k * (1.06 - 0.10 * t)];
+        m.tri(f.p_v(c + a * r), f.p_v(c + b * r), f.p_v(c + d * r), rgb(cc));
+    };
+    let (top, bottom) = (Vec3::Y * 1.02, Vec3::Y * -0.96);
+    for i in 0..segs {
+        tri(top, ring(1, i + 1), ring(1, i));
+        tri(bottom, ring(rows, i), ring(rows, i + 1));
+        for k in 1..rows {
+            let (a, b) = (ring(k, i), ring(k, i + 1));
+            // which way the lower ring is turned decides the diagonal
+            let (d, e) = (ring(k + 1, i), ring(k + 1, i + 1));
+            if k % 2 == 1 {
+                tri(a, e, d);
+                tri(a, b, e);
+            } else {
+                tri(a, b, d);
+                tri(b, e, d);
+            }
+        }
+    }
+}
+
 fn leaf_c(style: &BiomeStyle, k: usize, f: &Frame) -> [f32; 3] {
     shade(style.leaves[k % 3], 0.9 + 0.2 * f.r(1.0))
 }
@@ -163,13 +208,13 @@ fn tree(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let mk = m.mark();
     match p.variant % 3 {
         1 => {
-            m.blob(f.at(0.0, 3.3, 0.0), Vec3::new(1.25, 1.9, 1.25), 3, 7, rgb(c));
-            m.blob(f.at(0.35, 4.7, 0.1), Vec3::new(0.7, 0.75, 0.7), 2, 6, rgb(shade(c, 1.08)));
+            lump(m, f, Vec3::new(0.0, 3.3, 0.0), Vec3::new(1.35, 2.0, 1.35), 2, 7, c, 1.0);
+            lump(m, f, Vec3::new(0.35, 4.6, 0.1), Vec3::new(0.78, 0.85, 0.78), 2, 6, shade(c, 1.06), 2.0);
         }
         _ => {
-            m.blob(f.at(0.0, 2.9, 0.0), Vec3::new(1.6, 1.35, 1.6), 3, 7, rgb(c));
-            m.blob(f.at(0.55, 3.75, 0.2), Vec3::new(1.05, 0.9, 1.05), 3, 6, rgb(shade(c, 1.08)));
-            m.blob(f.at(-0.7, 2.5, -0.45), Vec3::new(0.95, 0.8, 0.95), 2, 6, rgb(shade(c, 0.94)));
+            lump(m, f, Vec3::new(0.0, 2.95, 0.0), Vec3::new(1.7, 1.4, 1.7), 2, 8, c, 1.0);
+            lump(m, f, Vec3::new(0.55, 3.8, 0.2), Vec3::new(1.12, 0.95, 1.12), 2, 6, shade(c, 1.06), 2.0);
+            lump(m, f, Vec3::new(-0.75, 2.5, -0.45), Vec3::new(1.05, 0.9, 1.05), 1, 7, shade(c, 0.95), 3.0);
         }
     }
     if p.variant % 3 == 2 && b != Biome::Autumn {
@@ -201,10 +246,10 @@ fn birch(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
         _ => mix(style.leaves[1], [0.75, 0.85, 0.35], 0.4),
     };
     let mk = m.mark();
-    m.blob(f.at(0.0, 3.4, 0.0), Vec3::new(0.95, 1.4, 0.95), 3, 6, rgb(c));
-    m.blob(f.at(0.3, 2.6, 0.25), Vec3::new(0.7, 0.85, 0.7), 2, 6, rgb(shade(c, 0.92)));
+    lump(m, f, Vec3::new(0.0, 3.4, 0.0), Vec3::new(1.05, 1.5, 1.05), 2, 7, c, 1.0);
+    lump(m, f, Vec3::new(0.3, 2.6, 0.25), Vec3::new(0.75, 0.9, 0.75), 2, 6, shade(c, 0.94), 2.0);
     if p.variant % 2 == 0 {
-        m.blob(f.at(-0.3, 4.4, -0.1), Vec3::new(0.5, 0.65, 0.5), 2, 5, rgb(shade(c, 1.08)));
+        lump(m, f, Vec3::new(-0.3, 4.4, -0.1), Vec3::new(0.58, 0.75, 0.58), 1, 6, shade(c, 1.06), 3.0);
     }
     sway_up(m, mk, f.pos.y, 1.8 * f.s, 3.2 * f.s, 0.7);
 }
@@ -218,7 +263,7 @@ fn blossom(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let mk = m.mark();
     for (k, (x, y, z, r)) in [(0.0f32, 2.9f32, 0.0f32, 1.4f32), (1.0, 2.6, 0.3, 1.0), (-0.9, 2.5, -0.3, 1.0), (0.2, 3.6, -0.2, 0.9)].iter().enumerate() {
         let c = pinks[(k + p.variant as usize) % 3];
-        m.blob(f.at(*x, *y, *z), Vec3::new(*r, r * 0.8, *r), 3, 7, rgb(c));
+        lump(m, f, Vec3::new(*x, *y, *z), Vec3::new(*r, r * 0.82, *r), 2, 7, c, k as f32 + 1.0);
     }
     sway_up(m, mk, f.pos.y, 1.6 * f.s, 3.0 * f.s, 0.55);
     if p.variant % 3 == 0 {
@@ -255,10 +300,10 @@ fn tall_tree(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     m.beam(f.p(0.0, h * 0.75, 0.0), f.p(-1.3 * lean, h * 0.95, -0.6), 0.11, bark);
     let c = leaf_c(style, p.variant as usize, f);
     let mk = m.mark();
-    m.blob(f.at(0.0, h + 1.6, 0.0), Vec3::new(2.6, 2.2, 2.6), 3, 7, rgb(c));
-    m.blob(f.at(1.5 * lean, h + 0.4, 0.5), Vec3::new(1.8, 1.4, 1.8), 2, 7, rgb(shade(c, 0.92)));
-    m.blob(f.at(-1.2 * lean, h + 0.9, -0.7), Vec3::new(1.7, 1.5, 1.7), 2, 7, rgb(shade(c, 1.06)));
-    m.blob(f.at(0.3, h + 3.4, 0.2), Vec3::new(1.5, 1.2, 1.5), 2, 6, rgb(shade(c, 1.12)));
+    lump(m, f, Vec3::new(0.0, h + 1.6, 0.0), Vec3::new(2.7, 2.2, 2.7), 2, 8, c, 1.0);
+    lump(m, f, Vec3::new(1.5 * lean, h + 0.4, 0.5), Vec3::new(1.9, 1.4, 1.9), 2, 7, shade(c, 0.94), 2.0);
+    lump(m, f, Vec3::new(-1.2 * lean, h + 0.9, -0.7), Vec3::new(1.8, 1.5, 1.8), 2, 7, shade(c, 1.04), 3.0);
+    lump(m, f, Vec3::new(0.3, h + 3.4, 0.2), Vec3::new(1.6, 1.2, 1.6), 2, 6, shade(c, 1.08), 4.0);
     sway_up(m, mk, f.pos.y, (h - 1.0) * f.s, 5.0 * f.s, 0.5);
 }
 
@@ -356,39 +401,13 @@ fn snow_pine(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     sway_up(m, mk, f.pos.y, (h - 1.0) * f.s, 4.0 * f.s, 0.35);
 }
 
-fn palm(m: &mut MeshBuilder, f: &Frame, style: &BiomeStyle) {
-    let trunk = rgb(style.trunk);
-    let mut prev = Vec3::ZERO;
-    for i in 0..5 {
-        let y = i as f32 * 0.9;
-        let p2 = Vec3::new((y * 0.15).powi(2), y + 0.9, 0.0);
-        let mid = (prev + p2) * 0.5;
-        m.frustum(f.base * Mat4::from_translation(mid), 0.22 - i as f32 * 0.02, 0.2 - i as f32 * 0.02, 0.45, 5, if i % 2 == 0 { trunk } else { rgb(shade(style.trunk, 0.85)) }, trunk);
-        prev = p2;
-    }
-    let leaf = style.leaves[1];
-    let mk = m.mark();
-    for k in 0..7 {
-        let a = k as f32 / 7.0 * TAU + f.seed;
-        let rot = Quat::from_rotation_y(a) * Quat::from_rotation_z(-0.45);
-        m.box_tapered(f.base * Mat4::from_translation(prev + Vec3::new(a.cos() * 1.1, 0.0, -a.sin() * 1.1)) * Mat4::from_quat(rot), Vec3::new(1.3, 0.04, 0.32), 0.35, rgb(shade(leaf, 0.9 + 0.05 * (k % 3) as f32)));
-    }
-    let top_y = f.pos.y + prev.y * f.s;
-    m.sway_since(mk, move |q| ((q.y - top_y + 1.0) / 1.5).clamp(0.0, 1.0) * 0.6);
-    for k in 0..3 {
-        let a = k as f32 * 2.1;
-        m.blob(f.base * Mat4::from_translation(prev + Vec3::new(a.cos() * 0.25, -0.25, a.sin() * 0.25)), Vec3::splat(0.17), 2, 5, rgb([0.55, 0.4, 0.25]));
-    }
-}
-
 fn bush(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let b = biome_of(style);
     let base = if b.is_snowy() { [0.35, 0.5, 0.42] } else { style.leaves[p.variant as usize % 2] };
-    let c = rgb(shade(base, 0.85));
     let mk = m.mark();
-    m.blob(f.at(0.0, 0.45, 0.0), Vec3::new(0.9, 0.6, 0.9), 2, 6, c);
-    m.blob(f.at(0.55, 0.35, 0.3), Vec3::new(0.6, 0.45, 0.6), 2, 5, rgb(shade(base, 0.95)));
-    m.blob(f.at(-0.4, 0.3, 0.4), Vec3::new(0.5, 0.38, 0.5), 2, 5, rgb(shade(base, 0.8)));
+    lump(m, f, Vec3::new(0.0, 0.45, 0.0), Vec3::new(0.95, 0.65, 0.95), 2, 6, shade(base, 0.92), 1.0);
+    lump(m, f, Vec3::new(0.55, 0.35, 0.3), Vec3::new(0.68, 0.52, 0.68), 1, 6, base, 2.0);
+    lump(m, f, Vec3::new(-0.4, 0.3, 0.4), Vec3::new(0.58, 0.45, 0.58), 1, 5, shade(base, 0.86), 3.0);
     if b.is_snowy() {
         m.blob(f.at(0.0, 0.85, 0.0), Vec3::new(0.65, 0.22, 0.65), 2, 6, rgb(SNOW));
     }
@@ -1950,7 +1969,7 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         SnowPine => snow_pine(m, &f, p, style),
         Reindeer => reindeer(m, &f, p),
         Campfire => campfire(m, &f, p, style),
-        Palm => palm(m, &f, style),
+        Palm => province::palm(m, &f, p, style),
         Bush => bush(m, &f, p, style),
         Rock => rock(m, &f, p, style),
         Cactus => cactus(m, &f, p, style),
@@ -2011,10 +2030,20 @@ pub fn add_prop(m: &mut MeshBuilder, p: &Prop, style: &BiomeStyle) {
         StorkNest => stork_nest(m, &f, p),
         Shrine => shrine(m, &f, p),
         WheatField => wheat_field(m, &f, p, style),
-        BahayKubo => bahay_kubo(m, &f, p),
-        Carabao => carabao(m, &f, p),
-        Jeepney => jeepney(m, &f, p),
-        Banana => banana(m, &f, p, style),
+        BahayKubo if p.variant == 2 => ifugao_hut(m, &f),
+        BahayKubo => province::bahay_kubo(m, &f, p),
+        Carabao => province::carabao(m, &f, p),
+        Jeepney => province::jeepney(m, &f, p),
+        Banana => province::banana(m, &f, p, style),
+        Bamboo => province::bamboo(m, &f, p, style),
+        MangoTree => province::mango_tree(m, &f, p, style),
+        Bougainvillea => province::bougainvillea(m, &f, p, style),
+        Tricycle => province::tricycle(m, &f, p),
+        Banderitas => province::banderitas(m, p),
+        Parol => province::parol(m, &f, p),
+        BasketHoop => province::basket_hoop(m, &f, p),
+        WaitingShed => province::waiting_shed(m, &f, p),
+        Bangka => province::bangka(m, &f, p),
         RicePaddy => rice_paddy(m, &f, p),
         CottonField => cotton_field(m, &f, p),
         Baobab => baobab(m, &f, p, style),
@@ -2072,7 +2101,7 @@ fn oak(m: &mut MeshBuilder, f: &Frame, p: &Prop, style: &BiomeStyle) {
     let blobs = [(0.0f32, 9.6f32, 0.0f32, 3.6f32, 2.6f32), (2.4, 8.6, 0.8, 2.6, 2.1), (-2.2, 8.8, -0.9, 2.7, 2.2), (0.6, 8.4, -2.3, 2.4, 2.0), (-0.8, 8.5, 2.3, 2.5, 2.0), (0.9, 11.4, 0.5, 2.3, 1.8)];
     for (k, (x, y, z, r, h)) in blobs.iter().enumerate() {
         let c = if (k + v) % 2 == 0 { c0 } else { shade(c1, 1.04) };
-        m.blob(f.at(*x, *y, *z), Vec3::new(*r, *h, *r), 3, 8, rgb(c));
+        lump(m, f, Vec3::new(*x, *y, *z), Vec3::new(*r, *h, *r), 3, 8, c, k as f32 + 1.0);
     }
     sway_up(m, mk, f.pos.y, 6.5 * f.s, 6.0 * f.s, 0.35);
 }
@@ -2193,153 +2222,6 @@ fn wheat_field(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
 
 // ------------------------------------------------------------------ Philippine Province
 
-/// Bahay kubo: bamboo hut on stilts, woven walls, steep nipa roof, a ladder; variant 1 is a
-/// sari-sari store (shop window with a counter and a sign)
-fn bahay_kubo(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
-    if p.variant == 2 {
-        return ifugao_hut(m, f);
-    }
-    let bamboo = [0.82, 0.72, 0.42];
-    let weave = [0.88, 0.78, 0.55];
-    let nipa = [0.62, 0.52, 0.32];
-    let (hx, hz, floor, wall) = (2.3f32, 2.0f32, 1.1f32, 2.0f32);
-    for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, -1.0), (0.0, 1.0)] {
-        m.beam(f.p(sx * (hx - 0.1), 0.0, sz * (hz - 0.1)), f.p(sx * (hx - 0.1), floor, sz * (hz - 0.1)), 0.14, rgb(shade(bamboo, 0.85)));
-    }
-    m.cube(f.at(0.0, floor, 0.0), Vec3::new(hx + 0.1, 0.08, hz + 0.1), rgb(shade(bamboo, 0.9)));
-    m.cube(f.at(0.0, floor + wall * 0.5, 0.0), Vec3::new(hx, wall * 0.5, hz), rgb(weave));
-    // bamboo frame lines on the walls
-    for sz in [-1.0f32, 1.0] {
-        for k in 0..5 {
-            let x = (k as f32 / 4.0 - 0.5) * hx * 2.0;
-            m.beam(f.p(x, floor, sz * (hz + 0.03)), f.p(x, floor + wall, sz * (hz + 0.03)), 0.07, rgb(bamboo));
-        }
-        m.beam(f.p(-hx, floor + wall * 0.55, sz * (hz + 0.04)), f.p(hx, floor + wall * 0.55, sz * (hz + 0.04)), 0.06, rgb(bamboo));
-    }
-    // steep nipa roof (ridge along X) with a thick hanging fringe
-    let (y0, y1, o) = (floor + wall, floor + wall + 2.2, 0.6);
-    for sz in [-1.0f32, 1.0] {
-        let q = [f.p(-hx - o, y0 - 0.2, sz * (hz + o)), f.p(hx + o, y0 - 0.2, sz * (hz + o)), f.p(hx + o * 0.3, y1, 0.0), f.p(-hx - o * 0.3, y1, 0.0)];
-        face(m, &q, f.p_v(Vec3::new(0.0, 1.0, sz)) - f.p_v(Vec3::ZERO), rgb(nipa));
-        let d = Vec3::Y * -0.14;
-        let q2 = [q[0] + d, q[1] + d, q[2] + d, q[3] + d];
-        face(m, &q2, f.p_v(Vec3::new(0.0, -1.0, -sz)) - f.p_v(Vec3::ZERO), rgb(shade(nipa, 0.7)));
-    }
-    for sx in [-1.0f32, 1.0] {
-        let t = [f.p(sx * (hx + o * 0.3), y0 - 0.2, -hz - o), f.p(sx * (hx + o * 0.3), y0 - 0.2, hz + o), f.p(sx * (hx + o * 0.3), y1, 0.0)];
-        face(m, &t, f.p_v(Vec3::new(sx, 0.0, 0.0)) - f.p_v(Vec3::ZERO), rgb(shade(nipa, 0.9)));
-    }
-    m.beam(f.p(-hx - 0.2, y1 + 0.05, 0.0), f.p(hx + 0.2, y1 + 0.05, 0.0), 0.16, rgb(shade(nipa, 0.75)));
-    if p.variant % 2 == 1 {
-        // sari-sari store: open shop window with a counter, goods and a painted sign
-        m.cube(f.at(0.0, floor + 1.1, -hz - 0.02), Vec3::new(1.3, 0.55, 0.03), rgb([0.22, 0.18, 0.16]));
-        m.cube(f.at(0.0, floor + 0.55, -hz - 0.25), Vec3::new(1.4, 0.05, 0.25), rgb(bamboo));
-        for k in 0..7 {
-            let x = (k as f32 - 3.0) * 0.36;
-            m.cube(f.at(x, floor + 1.15, -hz - 0.06), Vec3::new(0.1, 0.14, 0.04), rgb(PASTELS[k % 6]));
-        }
-        m.cube(f.at(0.0, y0 + 0.15, -hz - 0.65), Vec3::new(1.5, 0.32, 0.05), rgb([0.98, 0.85, 0.3]));
-        block_text(m, f.p(0.0, y0 + 0.15, -hz - 0.71), f.base.transform_vector3(Vec3::NEG_X).normalize(), Vec3::Y, 0.28, "SARI-SARI", rgb([0.85, 0.2, 0.25]));
-        // banderitas along the eaves
-        for k in 0..14 {
-            let x = (k as f32 / 13.0 - 0.5) * (hx + o) * 2.0;
-            let sag = (1.0 - (k as f32 / 13.0 * 2.0 - 1.0).powi(2)) * 0.25;
-            let c = f.p(x, y0 - 0.35 - sag, -hz - o - 0.05);
-            m.tri(c + f.base.transform_vector3(Vec3::new(-0.1, 0.0, 0.0)), c + f.base.transform_vector3(Vec3::new(0.1, 0.0, 0.0)), c + f.base.transform_vector3(Vec3::new(0.0, -0.28, 0.0)), rgb(PASTELS[(k * 5) % 6]));
-        }
-    } else {
-        // window with a propped-up shutter and a bamboo ladder to the door
-        window(m, f, Vec3::new(-1.1, floor + 1.15, -hz), Vec3::NEG_Z, 0.8, 0.7, bamboo, [0.25, 0.2, 0.18], None);
-        m.cube(f.at(0.9, floor + 0.85, -hz - 0.02), Vec3::new(0.45, 0.85, 0.03), rgb([0.28, 0.22, 0.18]));
-        for sx in [-1.0f32, 1.0] {
-            m.beam(f.p(0.9 + sx * 0.3, 0.0, -hz - 0.9), f.p(0.9 + sx * 0.3, floor + 0.1, -hz - 0.05), 0.06, rgb(bamboo));
-        }
-        for k in 1..4 {
-            let t = k as f32 / 4.0;
-            m.beam(f.p(0.6, floor * t, -hz - 0.9 + 0.85 * t), f.p(1.2, floor * t, -hz - 0.9 + 0.85 * t), 0.04, rgb(bamboo));
-        }
-    }
-}
-
-/// Carabao: grey water buffalo with wide swept-back horns (variant 1: standing in mud, darker)
-fn carabao(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
-    let hide = if p.variant % 2 == 1 { [0.32, 0.3, 0.32] } else { [0.45, 0.43, 0.45] };
-    legs(m, f, 0.32, 0.6, 0.75, shade(hide, 0.85));
-    m.bevel_box(f.at(0.0, 1.0, 0.0), Vec3::new(0.48, 0.4, 0.85), 0.22, rgb(hide));
-    let graze = p.variant % 3 == 0;
-    let (hy, hz) = if graze { (0.55, -1.0) } else { (1.1, -1.0) };
-    m.bevel_box(f.at(0.0, hy, hz), Vec3::new(0.22, 0.24, 0.3), 0.08, rgb(hide));
-    m.bevel_box(f.at(0.0, hy - 0.1, hz - 0.28), Vec3::new(0.16, 0.12, 0.08), 0.05, rgb(shade(hide, 0.7)));
-    // the great curved horns
-    for sx in [-1.0f32, 1.0] {
-        let a = f.p(sx * 0.15, hy + 0.2, hz + 0.05);
-        let b = f.p(sx * 0.6, hy + 0.3, hz + 0.25);
-        let c = f.p(sx * 0.7, hy + 0.55, hz + 0.45);
-        m.beam(a, b, 0.09, rgb([0.82, 0.78, 0.68]));
-        m.beam(b, c, 0.07, rgb([0.82, 0.78, 0.68]));
-        m.blob(f.at(sx * 0.26, hy + 0.12, hz + 0.12), Vec3::new(0.1, 0.04, 0.06), 1, 4, rgb(hide));
-    }
-    let mk = m.mark();
-    m.beam(f.p(0.0, 1.2, 0.85), f.p(0.05, 0.55, 0.95), 0.05, rgb(hide));
-    sway_up(m, mk, f.pos.y + 1.2 * f.s, -10.0, 1.0, 0.0);
-}
-
-/// Jeepney: long, chrome-bright and painted in loud colours, with a horse on the bonnet
-fn jeepney(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
-    let paints = [[0.95, 0.3, 0.3], [0.25, 0.55, 0.92], [0.98, 0.78, 0.2], [0.3, 0.72, 0.4]];
-    let body = paints[p.variant as usize % 4];
-    let stripe = paints[(p.variant as usize + 2) % 4];
-    let chrome = [0.88, 0.89, 0.91];
-    // wheels
-    for (x, z) in [(-0.95f32, -1.7f32), (0.95, -1.7), (-0.95, 1.6), (0.95, 1.6)] {
-        m.cylinder(f.at(x, 0.42, z) * Mat4::from_rotation_z(FRAC_PI_2), 0.42, 0.16, 10, rgb(DARK), rgb(chrome));
-    }
-    // bonnet and front grille
-    m.bevel_box(f.at(0.0, 0.9, -2.35), Vec3::new(0.85, 0.32, 0.65), 0.08, rgb(body));
-    m.cube(f.at(0.0, 0.85, -3.02), Vec3::new(0.7, 0.28, 0.03), rgb(chrome));
-    for sx in [-1.0f32, 1.0] {
-        m.cylinder(f.at(sx * 0.55, 0.95, -3.06) * Mat4::from_rotation_x(FRAC_PI_2), 0.13, 0.03, 8, rgb([1.0, 0.96, 0.8]), rgb([1.0, 0.96, 0.8]));
-    }
-    // the little silver horse on the bonnet
-    m.blob(f.at(0.0, 1.32, -2.7), Vec3::new(0.06, 0.12, 0.14), 2, 5, rgb(chrome));
-    m.beam(f.p(0.0, 1.22, -2.7), f.p(0.0, 1.38, -2.85), 0.05, rgb(chrome));
-    // passenger body: long box with open windows, painted stripes and a roof rack
-    m.bevel_box(f.at(0.0, 1.05, 0.0), Vec3::new(0.95, 0.42, 1.85), 0.06, rgb(body));
-    m.cube(f.at(0.0, 0.85, 0.0), Vec3::new(0.97, 0.08, 1.87), rgb(stripe));
-    m.cube(f.at(0.0, 1.85, -0.1), Vec3::new(0.97, 0.06, 2.05), rgb(chrome));
-    for k in 0..6 {
-        let z = -1.5 + k as f32 * 0.6;
-        for sx in [-1.0f32, 1.0] {
-            m.beam(f.p(sx * 0.95, 1.45, z), f.p(sx * 0.95, 1.85, z), 0.05, rgb(chrome));
-        }
-    }
-    m.cube(f.at(0.0, 1.63, -1.82), Vec3::new(0.9, 0.2, 0.04), rgb([0.55, 0.72, 0.85]));
-    // roof with a painted name board and little flags
-    m.bevel_box(f.at(0.0, 1.95, -0.1), Vec3::new(1.0, 0.07, 2.1), 0.04, rgb(WHITE));
-    m.cube(f.at(0.0, 2.15, -2.05), Vec3::new(0.8, 0.14, 0.04), rgb(stripe));
-    block_text(m, f.p(0.0, 2.15, -2.1), f.base.transform_vector3(Vec3::NEG_X).normalize(), Vec3::Y, 0.18, "MABUHAY", rgb(WHITE));
-    for k in 0..5 {
-        let x = (k as f32 - 2.0) * 0.4;
-        m.beam(f.p(x, 2.0, 1.95), f.p(x, 2.5, 1.95), 0.03, rgb(chrome));
-        m.tri(f.p(x, 2.5, 1.95), f.p(x + 0.25, 2.42, 1.95), f.p(x, 2.32, 1.95), rgb(PASTELS[(k + p.variant as usize) % 6]));
-    }
-    m.cube(f.at(0.0, 0.55, 2.0), Vec3::new(0.7, 0.06, 0.15), rgb(chrome));
-}
-
-/// Banana plant: a short trunk and big drooping leaves (bright yellow-green)
-fn banana(m: &mut MeshBuilder, f: &Frame, _p: &Prop, style: &BiomeStyle) {
-    m.frustum(f.at(0.0, 0.9, 0.0), 0.18, 0.12, 0.9, 6, rgb([0.5, 0.62, 0.3]), rgb([0.5, 0.62, 0.3]));
-    let leaf = mix(style.leaves[1], [0.6, 0.85, 0.3], 0.35);
-    let mk = m.mark();
-    for k in 0..6 {
-        let a = k as f32 / 6.0 * TAU + f.seed;
-        let rot = Quat::from_rotation_y(a) * Quat::from_rotation_z(-0.25 - 0.2 * (k % 2) as f32);
-        m.box_tapered(f.base * Mat4::from_translation(Vec3::new(a.cos() * 0.75, 1.85 - (k % 2) as f32 * 0.2, -a.sin() * 0.75)) * Mat4::from_quat(rot), Vec3::new(0.85, 0.03, 0.3), 0.55, rgb(shade(leaf, 0.9 + 0.06 * (k % 3) as f32)));
-    }
-    let base = f.pos.y;
-    m.sway_since(mk, move |q| ((q.y - base - 1.2) / 1.0).clamp(0.0, 1.0) * 0.5);
-}
-
 // ------------------------------------------------------------------ Rice Terraces
 
 /// A paddy on a terrace step: water mirroring the sky, grassy bunds round it and rows of rice
@@ -2348,7 +2230,7 @@ fn rice_paddy(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
     let (hx, hz) = (3.5f32, 2.0f32);
     // the water itself is the glossy terrain under the paddy (scene.rs GroundPainter::gloss)
     // low bunds (little earth walls topped with grass) on the four sides
-    let bund = [0.58, 0.84, 0.36];
+    let bund = [0.42, 0.64, 0.27];
     for sz in [-1.0f32, 1.0] {
         m.cube(f.at(0.0, 0.05, sz * hz), Vec3::new(hx + 0.18, 0.08, 0.18), rgb(bund));
     }
@@ -2356,15 +2238,15 @@ fn rice_paddy(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
         m.cube(f.at(sx * hx, 0.05, 0.0), Vec3::new(0.18, 0.08, hz), rgb(bund));
     }
     let (h, col, head) = match p.variant % 3 {
-        0 => (0.34f32, [0.58, 0.90, 0.34], None),
-        1 => (0.55, [0.48, 0.82, 0.30], None),
+        0 => (0.36f32, [0.52, 0.80, 0.30], None),
+        1 => (0.58, [0.40, 0.70, 0.26], None),
         _ => (0.7, [0.92, 0.80, 0.36], Some([0.98, 0.88, 0.46])),
     };
     let mk = m.mark();
-    for row in 0..4 {
-        let z = (row as f32 / 3.0 - 0.5) * (hz * 2.0 - 0.9);
-        for k in 0..7 {
-            let x = (k as f32 / 6.0 - 0.5) * (hx * 2.0 - 0.9) + (f.r(k as f32 + row as f32 * 5.0) - 0.5) * 0.2;
+    for row in 0..5 {
+        let z = (row as f32 / 4.0 - 0.5) * (hz * 2.0 - 0.8);
+        for k in 0..10 {
+            let x = (k as f32 / 9.0 - 0.5) * (hx * 2.0 - 0.7) + (f.r(k as f32 + row as f32 * 5.0) - 0.5) * 0.2;
             let hh = h * (0.85 + f.r(k as f32 * 2.1 + row as f32) * 0.3);
             let b = Vec3::new(x, 0.0, z);
             // two crossed blades per clump
@@ -2372,7 +2254,7 @@ fn rice_paddy(m: &mut MeshBuilder, f: &Frame, p: &Prop) {
             for (dx, dz) in [(0.14f32, 0.0f32), (0.0, 0.14)] {
                 m.tri_n(f.p_v(b - Vec3::new(dx, 0.0, dz)), f.p_v(b + Vec3::new(dx, 0.0, dz)), f.p_v(b + Vec3::new(dx * 0.3, hh, dz * 0.3)), Vec3::Y, rgb(shade(col, 0.92 + 0.1 * (k % 2) as f32)));
             }
-            if let Some(hc) = head {
+            if let Some(hc) = head.filter(|_| k % 2 == row % 2) {
                 m.blob(f.base * Mat4::from_translation(b + Vec3::new(0.05, hh, 0.0)), Vec3::new(0.06, 0.1, 0.06), 1, 4, rgb(hc));
             }
         }
@@ -2925,7 +2807,7 @@ pub fn catalogue_kinds(b: Biome) -> Vec<(PropKind, u8)> {
         Biome::RiceTerraces => &[(RicePaddy, 0), (RicePaddy, 1), (RicePaddy, 2), (BahayKubo, 2), (Carabao, 0), (Banana, 0), (Palm, 0)],
         Biome::CottonSavanna => &[(CottonField, 0), (CottonField, 1), (CottonField, 2), (Baobab, 0), (Baobab, 1), (Acacia, 0), (RoundHut, 0), (RoundHut, 1), (Zebu, 0), (Zebu, 1), (Zebu, 2)],
         Biome::Croatia => &[(BlackPine, 0), (BlackPine, 1), (Cypress, 0), (Olive, 0), (Olive, 2), (StoneWall, 0), (StoneHouse, 0), (StoneHouse, 1), (StoneHouse, 2), (Sailboat, 0), (Sailboat, 1), (Lavender, 0), (Lighthouse, 0), (Sheep, 0)],
-        Biome::Philippines => &[(Palm, 0), (Banana, 0), (BahayKubo, 0), (BahayKubo, 1), (Carabao, 0), (Carabao, 1), (Jeepney, 0), (Jeepney, 1), (Jeepney, 2), (Church, 1)],
+        Biome::Philippines => &[(Palm, 0), (Banana, 0), (BahayKubo, 0), (BahayKubo, 1), (Carabao, 0), (Carabao, 1), (Jeepney, 0), (Jeepney, 1), (Jeepney, 2), (Church, 1), (RicePaddy, 0), (RicePaddy, 2), (Bamboo, 0), (MangoTree, 0), (Bougainvillea, 0), (Bougainvillea, 1), (Tricycle, 0), (Tricycle, 1), (Banderitas, 0), (Parol, 0), (Parol, 1), (BasketHoop, 0), (WaitingShed, 0), (WaitingShed, 1), (Bangka, 0), (Bangka, 1)],
         Biome::Taiga => &[(SnowSpruce, 0), (SnowSpruce, 1), (SnowPine, 0), (SnowPine, 1), (Birch, 0), (LogPile, 0), (SkiCabin, 0), (FrozenPond, 0), (Reindeer, 0), (Reindeer, 1), (Campfire, 1), (Campfire, 3)],
         Biome::BirchForest => &[(WinterBirch, 0), (WinterBirch, 1), (WinterBirch, 2), (WinterBirch, 3), (ChristmasTree, 0), (ChristmasTree, 1), (Lantern, 0), (Sleigh, 0), (Sleigh, 1), (SkiCabin, 0), (SnowSpruce, 0), (LogPile, 0), (Snowman, 0), (FrozenPond, 0), (Deer, 0)],
     };
@@ -3357,6 +3239,16 @@ fn birch_crown(m: &mut MeshBuilder, f: &Frame, base: Vec3, axis: Vec3, len: f32,
         let ry = (2.0 - 0.35 * t) * girth;
         let col = shade(twig, 0.92 + 0.16 * h01(seed, k as f32 * 4.4));
         twig_mass(m, f, c, Vec3::new(rx, ry, rx * (0.85 + 0.2 * h01(seed, k as f32 * 5.7))), col, seed + k as f32 * 13.0);
+        // bare twigs sticking up and out of the mass, so its outline is feathery, not cut like a gem
+        for j in 0..6 {
+            let a = spin + j as f32 * 1.0472 + k as f32 * 0.6;
+            let up = 0.1 + 0.75 * h01(seed, k as f32 * 6.1 + j as f32 * 1.3);
+            let d = Vec3::new(a.cos(), 0.0, a.sin());
+            let from = c + d * (rx * 0.5) + Vec3::Y * (ry * (up - 0.35));
+            let to = from + (d * 0.5 + Vec3::Y * 1.0).normalize() * (rx * (1.15 + 0.6 * h01(seed, j as f32 * 9.7 + k as f32)));
+            let w = Vec3::new(-a.sin(), 0.0, a.cos()) * (0.06 * girth);
+            m.tri_n(f.p_v(from - w), f.p_v(from + w), f.p_v(to), (d + Vec3::Y).normalize(), rgb(shade(col, 0.96 + 0.1 * up)));
+        }
     }
 }
 

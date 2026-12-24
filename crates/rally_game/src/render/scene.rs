@@ -2,16 +2,17 @@
 //! structures, props (with baked ground AO), ground detail (grass tufts, flowers, pebbles),
 //! stylised water, sky dome + clouds and layered distant hills. Also the per-biome look
 //! (colour grade) and the scene draw passes (shadow casters / opaque / transparent).
+use super::horizon::{clouds_mesh, hills_mesh};
 use super::gpu::{DrawParams, Environment, Gpu, GpuMesh, Material, View};
 use super::mesh::{mix, rgb, rgba, shade, sway, MeshBuilder, MeshChunk, Vertex};
 use super::post::Grade;
-use crate::models;
+use crate::models::{self, parts::MeshExt as _};
 use macroquad::math::{Mat4, Quat, Vec3};
 use rally_core::biome::{Biome, BiomeStyle};
 use rally_core::noise;
 use rally_core::rng::{hash2, Rng};
 use rally_core::surface::Surface;
-use rally_core::track::{PropKind, Track, SHOULDER};
+use rally_core::track::{Prop, PropKind, Track, SHOULDER};
 use std::collections::HashMap;
 
 static SCENE_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -68,21 +69,21 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 pub fn grade_for(biome: Biome) -> Grade {
     let d = Grade::default();
     match biome {
-        Biome::Meadow => Grade { lift: [0.96, 0.97, 1.04], gain: [1.04, 1.01, 0.95], saturation: 1.08, warmth: 0.6, ..d },
+        Biome::Meadow => Grade { lift: [0.96, 0.97, 1.04], gain: [1.04, 1.01, 0.95], saturation: 1.04, warmth: 0.6, ..d },
         Biome::Autumn => Grade { lift: [0.98, 0.94, 1.02], gain: [1.05, 0.99, 0.92], saturation: 1.05, warmth: 0.9, bloom: 1.0, softness: 0.25, ..d },
         Biome::Snow => Grade { lift: [0.95, 0.96, 1.06], gain: [1.03, 1.0, 0.97], saturation: 1.04, contrast: 1.06, warmth: 0.35, threshold: 0.94, knee: 0.35, ..d },
         Biome::Desert => Grade { lift: [0.98, 0.95, 1.03], gain: [1.04, 1.0, 0.94], saturation: 1.02, warmth: 0.7, threshold: 0.9, knee: 0.45, ..d },
-        Biome::Coast => Grade { lift: [0.95, 0.98, 1.05], gain: [1.04, 1.01, 0.96], saturation: 1.1, warmth: 0.45, ..d },
+        Biome::Coast => Grade { lift: [0.95, 0.98, 1.05], gain: [1.04, 1.01, 0.96], saturation: 1.05, warmth: 0.45, ..d },
         // cool, slightly misty mountain woods
         Biome::Forest => Grade { lift: [0.96, 0.98, 1.03], gain: [1.03, 1.02, 0.97], saturation: 1.0, warmth: 0.45, softness: 0.2, ..d },
         // golden-hour winter: warm sunlit snow, lilac shade, soft glow round the low sun
         Biome::Taiga => Grade { lift: [0.96, 0.95, 1.05], gain: [1.05, 1.0, 0.95], saturation: 1.06, contrast: 1.05, warmth: 0.6, threshold: 0.92, knee: 0.4, softness: 0.15, ..d },
         // bright summer: golden fields, clear blue
-        Biome::Poland => Grade { lift: [0.96, 0.97, 1.04], gain: [1.05, 1.01, 0.94], saturation: 1.1, warmth: 0.55, ..d },
+        Biome::Poland => Grade { lift: [0.96, 0.97, 1.04], gain: [1.05, 1.01, 0.94], saturation: 1.04, warmth: 0.55, ..d },
         // lush tropical: rich greens, warm soft light
-        Biome::Philippines => Grade { lift: [0.96, 0.98, 1.03], gain: [1.05, 1.02, 0.94], saturation: 1.14, warmth: 0.6, softness: 0.12, ..d },
+        Biome::Philippines => Grade { lift: [0.95, 0.98, 1.05], gain: [1.05, 1.01, 0.94], saturation: 1.02, warmth: 0.6, softness: 0.14, contrast: 1.06, ..d },
         // fresh mountain greens, a soft misty glow
-        Biome::RiceTerraces => Grade { lift: [0.96, 0.98, 1.04], gain: [1.04, 1.03, 0.95], saturation: 1.14, warmth: 0.45, softness: 0.18, ..d },
+        Biome::RiceTerraces => Grade { lift: [0.96, 0.98, 1.04], gain: [1.04, 1.03, 0.95], saturation: 1.02, warmth: 0.5, softness: 0.18, ..d },
         // warm and golden, red earth glowing, a soft dusty bloom round the sun
         Biome::CottonSavanna => Grade { lift: [0.98, 0.96, 1.03], gain: [1.06, 1.0, 0.92], saturation: 1.03, warmth: 0.75, threshold: 0.9, knee: 0.45, softness: 0.12, ..d },
         // Adriatic summer: crisp, clear light, a deep blue sea, warm white stone
@@ -192,6 +193,8 @@ pub struct GroundPainter<'a> {
     seed: u32,
     /// tree canopy density on a 4 m grid
     canopy: HashMap<(i32, i32), f32>,
+    /// trodden ground round the huts of the Philippine biomes, on the same grid
+    yards: HashMap<(i32, i32), f32>,
 }
 
 const CANOPY_CELL: f32 = 4.0;
@@ -199,8 +202,12 @@ const CANOPY_CELL: f32 = 4.0;
 impl<'a> GroundPainter<'a> {
     pub fn new(track: &'a Track) -> GroundPainter<'a> {
         let mut canopy: HashMap<(i32, i32), f32> = HashMap::new();
+        let mut yards: HashMap<(i32, i32), f32> = HashMap::new();
         for p in &track.props {
+            let yard = matches!(p.kind, PropKind::BahayKubo | PropKind::BasketHoop | PropKind::WaitingShed);
             let (w, r) = match p.kind {
+                PropKind::BahayKubo => (1.0, 5.5),
+                PropKind::BasketHoop | PropKind::WaitingShed => (0.8, 4.5),
                 PropKind::Tree => (1.0, 3.2),
                 PropKind::Pine => (0.9, 2.6),
                 PropKind::TallTree => (1.0, 4.2),
@@ -208,7 +215,9 @@ impl<'a> GroundPainter<'a> {
                 PropKind::Spruce => (1.0, 3.0),
                 PropKind::SnowSpruce => (1.0, 3.0),
                 PropKind::SnowPine => (0.9, 2.8),
-                PropKind::Palm => (0.5, 2.4),
+                PropKind::Palm => (0.5, 2.6),
+                PropKind::MangoTree => (1.0, 4.4),
+                PropKind::Bamboo => (0.9, 2.6),
                 PropKind::Bush => (0.4, 1.6),
                 PropKind::Acacia => (0.6, 3.6),
                 PropKind::BlackPine => (0.8, 3.4),
@@ -230,28 +239,40 @@ impl<'a> GroundPainter<'a> {
                     let d = Vec3::new(p.pos.x, 0.0, p.pos.z).distance(cc);
                     let v = w * (1.0 - smoothstep(r * 0.4, r + CANOPY_CELL * 0.5, d));
                     if v > 0.0 {
-                        *canopy.entry((cx, cz)).or_insert(0.0) += v;
+                        *if yard { &mut yards } else { &mut canopy }.entry((cx, cz)).or_insert(0.0) += v;
                     }
                 }
             }
         }
-        GroundPainter { track, seed: track.params.seed as u32, canopy }
+        GroundPainter { track, seed: track.params.seed as u32, canopy, yards }
     }
 
-    /// Rice terraces: (how much this is a paddy, how much of it is open water). The flat verge
+    /// Rice fields: (how much this is a paddy, how much of it is open water). The flat verge
     /// along the road is the road's own embankment, not a paddy.
     fn paddy_at(&self, x: f32, z: f32, ny: f32) -> (f32, f32) {
-        let flat = smoothstep(0.978, 0.995, ny) * smoothstep(14.0, 24.0, self.track.road_distance(x, z));
+        let d = self.track.road_distance(x, z);
+        let flat = match self.track.biome {
+            Biome::RiceTerraces => smoothstep(0.978, 0.995, ny) * smoothstep(14.0, 24.0, d),
+            // the province: only where the fields were laid out (`Track` plants the rice there)
+            Biome::Philippines => smoothstep(0.978, 0.992, ny) * smoothstep(10.0, 13.0, d) * smoothstep(0.55, 0.8, rally_core::track::province_paddies(self.seed, x, z)),
+            _ => return (0.0, 0.0),
+        };
         // most paddies are flooded (mirrors of the sky); some are green with young rice
         let water = smoothstep(-0.25, 0.05, noise::fbm(x * 0.045, z * 0.045, 2, self.seed + 91));
-        (flat, water)
+        (flat * (1.0 - self.yard_at(x, z)), water)
     }
 
-    /// Gloss of the ground (0 matte): the flooded paddies of the rice terraces shine
+    fn yard_at(&self, x: f32, z: f32) -> f32 {
+        // blended between the cells, so yards have soft round edges
+        let (gx, gz) = (x / CANOPY_CELL - 0.5, z / CANOPY_CELL - 0.5);
+        let (ix, iz) = (gx.floor(), gz.floor());
+        let at = |dx: i32, dz: i32| self.yards.get(&(ix as i32 + dx, iz as i32 + dz)).copied().unwrap_or(0.0);
+        let (tx, tz) = (gx - ix, gz - iz);
+        lerp(lerp(at(0, 0), at(1, 0), tx), lerp(at(0, 1), at(1, 1), tx), tz).min(1.0)
+    }
+
+    /// Gloss of the ground (0 matte): flooded paddies shine
     pub fn gloss(&self, x: f32, z: f32, ny: f32) -> f32 {
-        if self.track.biome != Biome::RiceTerraces {
-            return 0.0;
-        }
         let (flat, water) = self.paddy_at(x, z, ny);
         flat * (0.25 + 0.75 * water)
     }
@@ -282,23 +303,27 @@ impl<'a> GroundPainter<'a> {
                 col = mix(col, [0.24, 0.45, 0.24], (canopy * 0.55).min(0.6));
             }
             Biome::Philippines => {
-                // bright young rice in the flats, red earth showing through, deep green under the palms
-                let flat = smoothstep(0.92, 0.99, ny);
-                col = mix(col, [0.52, 0.80, 0.26], flat * meadow * 0.7);
-                col = mix(col, [0.68, 0.40, 0.26], dirt * 0.35);
-                col = mix(col, [0.18, 0.42, 0.20], (canopy * 0.6).min(0.65));
+                // lush pasture with sunnier swales, red earth worn through here and there,
+                // flooded fields on the level ground, deep shade under the palms
+                col = mix(col, [0.56, 0.61, 0.28], meadow * 0.40);
+                col = mix(col, [0.56, 0.35, 0.22], smoothstep(0.35, 1.0, dirt) * 0.42);
+                let (paddy, water) = self.paddy_at(x, z, ny);
+                col = mix(col, mix([0.44, 0.60, 0.26], [0.26, 0.42, 0.44], water), paddy * 0.94);
+                // swept earth round the houses
+                col = mix(col, [0.62, 0.47, 0.32], self.yard_at(x, z) * (0.62 + 0.25 * dirt));
+                col = mix(col, [0.13, 0.32, 0.16], (canopy * 0.55).min(0.6) * (1.0 - paddy));
             }
             Biome::RiceTerraces => {
                 // paddies on the flats (water mirroring the sky, or young rice), a bright
                 // grassy bund along every terrace edge (the contour lines), deep green walls
                 let (flat, water) = self.paddy_at(x, z, ny);
-                let paddy = mix([0.48, 0.80, 0.28], [0.34, 0.54, 0.66], water);
+                let paddy = mix([0.42, 0.59, 0.26], [0.28, 0.44, 0.50], water);
                 col = mix(col, paddy, flat * 0.92);
                 let bund = smoothstep(0.92, 0.95, ny) * smoothstep(0.988, 0.975, ny);
-                col = mix(col, [0.56, 0.84, 0.32], bund * 0.9);
+                col = mix(col, [0.48, 0.62, 0.28], bund * 0.9);
                 let wall = smoothstep(0.92, 0.8, ny);
-                col = mix(col, mix([0.24, 0.46, 0.20], [0.42, 0.44, 0.36], dirt * 0.3), wall * 0.88);
-                col = mix(col, [0.22, 0.42, 0.20], (canopy * 0.5).min(0.55));
+                col = mix(col, mix([0.19, 0.38, 0.17], [0.40, 0.38, 0.30], dirt * 0.35), wall * 0.88);
+                col = mix(col, [0.15, 0.33, 0.17], (canopy * 0.5).min(0.55));
             }
             Biome::CottonSavanna => {
                 // golden grass with greener swales, red laterite showing through, and the
@@ -544,7 +569,7 @@ fn terrain_tile_mesh(track: &Track, painter: &GroundPainter, sink: &[f32], tx: u
             for (a, b, c) in [(p00, p11, p10), (p00, p01, p11)] {
                 let n = (b - a).cross(c - a).normalize();
                 let cen = (a + b + c) / 3.0;
-                // alpha carries the gloss (255 matte); only drawn as gloss on the rice terraces
+                // alpha carries the gloss (255 matte); only drawn as gloss where rice grows
                 let col = rgba(painter.color(cen.x, cen.y, cen.z, n.y, true), 1.0 - painter.gloss(cen.x, cen.z, n.y) * 0.8);
                 m.tri_n(a, b, c, n, col);
                 edge_cols.insert((xi, zi), col);
@@ -713,18 +738,18 @@ pub fn road_look(surface: Surface, st: &BiomeStyle) -> RoadLook {
         look.rut = shade(st.road, 0.86);
         look.edge = st.road_edge;
         if surface == Surface::Snow {
-            look.rut = mix(st.road, [0.70, 0.78, 0.93], 0.6);
+            look.rut = mix(st.road, [0.62, 0.70, 0.86], 0.7);
         }
         if st.name == "Snowy Birch Forest" {
             // fresh snow on the road, tyre tracks pressed into it a little bluer and smoother,
             // loose snow drifting in from the edges
-            look.rut = mix(st.road, [0.70, 0.77, 0.92], 0.55);
+            look.rut = mix(st.road, [0.66, 0.72, 0.86], 0.7);
             look.drifts = 0.75;
         }
         if st.name == "Snowy Taiga" {
             // sand-gritted packed snow with polished blue-ice ruts: reads clearly against
             // the fresh snow on the banks
-            look.rut = mix(st.road, [0.58, 0.66, 0.84], 0.7);
+            look.rut = mix(st.road, [0.60, 0.65, 0.75], 0.7);
             look.stones = 0.3;
             look.drifts = 0.45;
         }
@@ -1218,6 +1243,98 @@ fn add_far_prop(far: &mut MeshBuilder, near: &MeshBuilder, base: Vec3) {
     }
 }
 
+/// Far stand-in for a plant with a round crown: the crown starts where the plant gets wide
+/// (`add_far_prop` takes one whose leaves reach low for a block). Trunk and crown keep their
+/// own average colours.
+fn far_bushy(far: &mut MeshBuilder, near: &MeshBuilder, p: &Prop) {
+    let verts = || near.chunks.iter().flat_map(|c| c.vertices.iter()).map(|v| (v.pos[1] - p.pos.y, Vec3::new(v.pos[0] - p.pos.x, 0.0, v.pos[2] - p.pos.z), v.color));
+    let top = verts().fold(0.0f32, |h, v| h.max(v.0));
+    let wide = verts().fold(0.0f32, |r, v| r.max(v.1.length()));
+    if top < 1.1 && wide < 0.8 {
+        return;
+    }
+    let low = verts().filter(|v| v.1.length() > wide * 0.55).fold(top, |h, v| h.min(v.0)).clamp(0.0, top * 0.8);
+    // (colour sum, count, position sum) of the trunk and of the crown
+    let mut part = [([0.0f32; 3], 0.0f32, Vec3::ZERO), ([0.0f32; 3], 0.0f32, Vec3::ZERO)];
+    for (h, q, c) in verts() {
+        let t = &mut part[(h >= low) as usize];
+        for k in 0..3 {
+            t.0[k] += c[k] as f32 / 255.0;
+        }
+        t.1 += 1.0;
+        t.2 += q;
+    }
+    let col = |t: &([f32; 3], f32, Vec3)| rgb([t.0[0] / t.1.max(1.0), t.0[1] / t.1.max(1.0), t.0[2] / t.1.max(1.0)]);
+    let c = part[1].2 / part[1].1.max(1.0);
+    if low > 0.5 && part[0].1 > 0.0 {
+        let w = (wide * 0.11).clamp(0.1, 0.5);
+        far.box_tapered(Mat4::from_translation(p.pos + Vec3::Y * low * 0.6), Vec3::new(w, low * 0.6, w), 0.8, col(&part[0]));
+    }
+    let r = (wide - c.length()).max(wide * 0.6) * 0.94;
+    far.blob(Mat4::from_translation(p.pos + c + Vec3::Y * (low + top) * 0.5), Vec3::new(r, (top - low) * 0.52, r), 3, 6, col(&part[1]));
+}
+
+/// Far stand-in for what spans the road (legs at local x = +-5 m * scale): two legs and a beam,
+/// not a wall across it
+fn far_portal(far: &mut MeshBuilder, near: &MeshBuilder, p: &Prop) {
+    let verts = || near.chunks.iter().flat_map(|c| c.vertices.iter());
+    let top = verts().fold(p.pos.y, |h, v| h.max(v.pos[1]));
+    let h = top - p.pos.y;
+    let mean = |lo: f32, hi: f32| {
+        let (mut c, mut n) = ([0.0f32; 3], 0.0f32);
+        for v in verts().filter(|v| (lo..=hi).contains(&((v.pos[1] - p.pos.y) / h.max(0.1)))) {
+            c = [c[0] + v.color[0] as f32, c[1] + v.color[1] as f32, c[2] + v.color[2] as f32];
+            n += 255.0;
+        }
+        rgb([c[0] / n.max(1.0), c[1] / n.max(1.0), c[2] / n.max(1.0)])
+    };
+    let base = Mat4::from_rotation_translation(Quat::from_rotation_y(p.rot_y), p.pos);
+    let half = 5.0 * p.scale;
+    for s in [-1.0f32, 1.0] {
+        far.cube(base * Mat4::from_translation(Vec3::new(s * half, h * 0.4, 0.0)), Vec3::new(0.28, h * 0.4, 0.28), mean(0.0, 0.6));
+    }
+    far.cube(base * Mat4::from_translation(Vec3::new(0.0, h * 0.82, 0.0)), Vec3::new(half, h * 0.09, 0.2), mean(0.65, 1.0));
+}
+
+/// Far stand-in for a house: walls and a pitched roof (ridge along local X) in their own colours
+fn far_house(far: &mut MeshBuilder, near: &MeshBuilder, p: &Prop) {
+    let base = Mat4::from_rotation_translation(Quat::from_rotation_y(p.rot_y), p.pos);
+    let inv = base.inverse();
+    let verts = || near.chunks.iter().flat_map(|c| c.vertices.iter()).map(|v| (inv.transform_point3(Vec3::from(v.pos)), v.normal[1], v.color));
+    let top = verts().fold(0.0f32, |h, v| h.max(v.0.y));
+    // walls: upright faces in the lower half; roof: what slopes above them
+    let (mut wall, mut roof) = (([0.0f32; 3], 0.0f32, Vec3::ZERO), ([0.0f32; 3], 0.0f32, Vec3::ZERO));
+    for (q, ny, c) in verts() {
+        let part = if q.y < top * 0.5 && ny.abs() < 0.3 {
+            &mut wall
+        } else if q.y > top * 0.42 && ny > 0.3 && ny < 0.97 {
+            &mut roof
+        } else {
+            continue;
+        };
+        for k in 0..3 {
+            part.0[k] += c[k] as f32 / 255.0;
+        }
+        part.1 += 1.0;
+        part.2 = part.2.max(q.abs());
+    }
+    if wall.1 < 1.0 || roof.1 < 1.0 {
+        return add_far_prop(far, near, p.pos);
+    }
+    let mean = |v: &([f32; 3], f32, Vec3)| rgb(shade([v.0[0] / v.1, v.0[1] / v.1, v.0[2] / v.1], 1.0));
+    let (hx, hz) = (roof.2.x, roof.2.z);
+    let eave = top * 0.5;
+    let at = |x: f32, y: f32, z: f32| base.transform_point3(Vec3::new(x, y, z));
+    far.cube(base * Mat4::from_translation(Vec3::Y * eave * 0.5), Vec3::new(hx * 0.84, eave * 0.5, hz * 0.8), mean(&wall));
+    for s in [-1.0f32, 1.0] {
+        let (a, b, c, d) = (at(-hx, eave * 0.94, s * hz), at(hx, eave * 0.94, s * hz), at(hx, top * 0.97, 0.0), at(-hx, top * 0.97, 0.0));
+        let n = base.transform_vector3(Vec3::new(0.0, hz, s * eave)).normalize();
+        far.tri_n(a, b, c, n, mean(&roof));
+        far.tri_n(a, c, d, n, mean(&roof));
+        far.tri_n(at(s * hx * 0.9, eave * 0.94, -hz), at(s * hx * 0.9, eave * 0.94, hz), at(s * hx * 0.9, top * 0.97, 0.0), base.transform_vector3(Vec3::X * s), mean(&wall));
+    }
+}
+
 /// Far stand-in for a conifer that is widest at the bottom (snow spruce): a short trunk and
 /// one cone in the tree's average (snow-and-needle) colour. `add_far_prop` would see no
 /// crown wider than the base and make it a block.
@@ -1284,8 +1401,28 @@ pub fn prop_tiles(track: &Track, gpu: &mut Gpu) -> Vec<PropTile> {
         }
         let t = tiles.entry(key).or_default();
         t.0.append(&one);
-        if p.kind == PropKind::SnowSpruce {
+        if matches!(p.kind, PropKind::SnowSpruce | PropKind::Spruce) {
             far_conifer(&mut t.1, &one, p.pos);
+        } else if p.kind == PropKind::Palm {
+            models::far_palm(&mut t.1, p, &track.style);
+        } else if matches!(p.kind, PropKind::Banderitas | PropKind::Bunting) {
+            // two poles and a line of colour: a block would be a grey wall across the road
+            let side = Vec3::new(p.rot_y.cos(), 0.0, -p.rot_y.sin());
+            let (a, b, h) = if p.kind == PropKind::Bunting { (p.pos, p.pos + side * (10.0 * p.scale), 3.0) } else { (p.pos - side * (5.0 * p.scale), p.pos + side * (5.0 * p.scale), 6.0) };
+            for q in [a, b] {
+                t.1.beam(q - Vec3::Y * 1.0, q + Vec3::Y * h, 0.16, rgb([0.60, 0.52, 0.32]));
+            }
+            for k in 0..6 {
+                let (t0, t1) = (k as f32 / 6.0, (k + 1) as f32 / 6.0);
+                let at = |t: f32| a.lerp(b, t) + Vec3::Y * (h - 0.25 - h * 0.6 * t * (1.0 - t));
+                t.1.beam(at(t0), at(t1), 0.2, rgb(shade([[0.95, 0.45, 0.4], [0.98, 0.82, 0.35], [0.45, 0.68, 0.92]][k % 3], 0.95)));
+            }
+        } else if matches!(p.kind, PropKind::Tree | PropKind::Birch | PropKind::Oak | PropKind::TallTree | PropKind::Cypress | PropKind::Olive | PropKind::Bush | PropKind::Bamboo | PropKind::Bougainvillea | PropKind::MangoTree) {
+            far_bushy(&mut t.1, &one, p);
+        } else if matches!(p.kind, PropKind::Gantry | PropKind::TrackBridge | PropKind::WeddingGate) {
+            far_portal(&mut t.1, &one, p);
+        } else if matches!(p.kind, PropKind::BahayKubo | PropKind::WaitingShed | PropKind::Cottage | PropKind::Barn | PropKind::SkiCabin) {
+            far_house(&mut t.1, &one, p);
         } else {
             add_far_prop(&mut t.1, &one, p.pos);
         }
@@ -1386,7 +1523,7 @@ impl Detail<'_> {
 }
 
 /// Grass tufts, flowers, pebbles and leaves scattered along the road, merged per 32 m tile.
-pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
+pub fn detail_mesh(track: &Track, painter: &GroundPainter, dense: f32) -> MeshBuilder {
     let st = &track.style;
     let hf = &track.terrain;
     let biome = track.biome;
@@ -1419,12 +1556,14 @@ pub fn detail_mesh(track: &Track, painter: &GroundPainter) -> MeshBuilder {
             let count = match biome {
                 Biome::Snow | Biome::Taiga | Biome::BirchForest => 5,
                 Biome::Desert => 6,
+                Biome::Philippines | Biome::RiceTerraces => 15,
                 _ => 12,
             };
+            let count = (count as f32 * dense) as i32;
             for _ in 0..count {
                 // denser close to the road, thinning out with distance
                 let u = rng.f32();
-                let lat = smp.half_width + 0.7 + u * u * 16.0;
+                let lat = smp.half_width + 0.7 + u * u * if dense > 1.0 { 24.0 } else { 16.0 };
                 let p2 = smp.pos + fr * side * lat + along * rng.range(-1.0, 1.0);
                 let (y, nrm) = hf.sample(p2.x, p2.z);
                 if nrm.y < 0.82 {
@@ -1617,215 +1756,6 @@ fn sky_dome() -> MeshBuilder {
     m
 }
 
-/// Smooth-shaded puff (sphere with radial normals) for fluffy clouds
-fn puff(m: &mut MeshBuilder, c: Vec3, s: Vec3, col: impl Fn(Vec3) -> [u8; 4], flat_bottom: f32) {
-    let rings = 5;
-    let segs = 9;
-    let mut pts = Vec::new();
-    for r in 0..=rings {
-        let phi = r as f32 / rings as f32 * std::f32::consts::PI;
-        let mut row = Vec::new();
-        for k in 0..segs {
-            let th = k as f32 / segs as f32 * std::f32::consts::TAU;
-            let d = Vec3::new(phi.sin() * th.cos(), phi.cos(), phi.sin() * th.sin());
-            let mut p = d * s;
-            p.y = p.y.max(-s.y * flat_bottom);
-            let nn = Vec3::new(d.x / s.x, d.y / s.y, d.z / s.z).normalize();
-            row.push((c + p, nn));
-        }
-        pts.push(row);
-    }
-    for r in 0..rings {
-        for k in 0..segs {
-            let t = (k + 1) % segs;
-            let v = [pts[r][k], pts[r][t], pts[r + 1][t], pts[r + 1][k]];
-            let cv = |i: usize| (v[i].0, v[i].1, col(v[i].0));
-            m.tri_smooth([cv(0), cv(2), cv(1)]);
-            m.tri_smooth([cv(0), cv(3), cv(2)]);
-        }
-    }
-}
-
-fn clouds_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
-    let mut m = MeshBuilder::new();
-    let mut rng = Rng::new(track.params.seed ^ 0xC10D);
-    let r = 800.0;
-    let count = match track.biome {
-        Biome::Desert => 9,
-        Biome::Autumn => 18,
-        _ => 15,
-    };
-    for _ in 0..count {
-        let a = rng.range(0.0, 6.28);
-        let el: f32 = rng.range(0.07, 0.4);
-        let dist = r * rng.range(0.75, 1.0);
-        let c = Vec3::new(el.cos() * a.cos(), el.sin(), el.cos() * a.sin()) * dist;
-        let size = rng.range(0.6, 1.25) * (0.6 + el);
-        let tangent = Vec3::new(-a.sin(), 0.0, a.cos());
-        // haze: low clouds melt into the horizon colour
-        let haze = smoothstep(0.35, 0.05, el) * 0.45;
-        let white = mix([1.0, 0.99, 0.97], st.sky_horizon, haze);
-        let belly = mix([0.84, 0.86, 0.95], st.sky_horizon, haze * 0.6);
-        let base_y = c.y;
-        let puffs = rng.range_i(4, 8);
-        for k in 0..puffs {
-            let t = (k as f32 / (puffs - 1) as f32 - 0.5) * 2.0;
-            let off = tangent * t * 70.0 * size + Vec3::new(rng.range(-12.0, 12.0), 0.0, rng.range(-12.0, 12.0));
-            let rad = (1.0 - t.abs() * 0.45) * rng.range(28.0, 42.0) * size;
-            let sc = Vec3::new(rad * 1.2, rad * 0.75, rad);
-            let center = c + off + Vec3::Y * (sc.y * 0.35);
-            let ext = sc.y * 1.1;
-            puff(&mut m, center, sc, |p| rgb(mix(belly, white, smoothstep(base_y - ext * 0.3, base_y + ext, p.y))), 0.35);
-        }
-    }
-    m
-}
-
-/// Layered distant hills/mountains with baked aerial perspective (farther = paler).
-fn hills_mesh(track: &Track, st: &BiomeStyle) -> MeshBuilder {
-    let hf = &track.terrain;
-    let size = hf.size();
-    let center = Vec3::new(hf.origin.x + size.x * 0.5, 0.0, hf.origin.y + size.y * 0.5);
-    // The hills follow the terrain's rectangular outline (distance to the rectangle edge in
-    // each direction + a layer offset). A circle sized from the longer side left the corners
-    // of long point-to-point stages OUTSIDE the ring: a stage starting near a corner then
-    // looked straight at the inner wall of the hills, which fog turned into a flat plane.
-    let (hx, hz) = (size.x * 0.5 * 1.02, size.y * 0.5 * 1.02);
-    let rect_dist = |a: f32| -> f32 {
-        let (c, s) = (a.cos().abs().max(1e-4), a.sin().abs().max(1e-4));
-        (hx / c).min(hz / s)
-    };
-    let segs = 120;
-    let mut m = MeshBuilder::new();
-    let seed = track.params.seed as u32 + 11;
-    let haze = mix(st.fog, st.sky_horizon, 0.5);
-    let layers: [(f32, f32, f32, f32); 3] = [
-        // (distance, height scale, haze amount, noise freq)
-        (420.0, 5.5, 0.42, 2.5),
-        (230.0, 3.4, 0.22, 3.4),
-        (70.0, 1.6, 0.06, 5.0),
-    ];
-    let far_c = match track.biome {
-        Biome::Snow => [0.80, 0.84, 0.95],
-        // far forested ridges fading to violet in the haze
-        Biome::Taiga => [0.42, 0.46, 0.60],
-        // far birch woods: a pinkish-grey haze of bare twigs over white
-        Biome::BirchForest => [0.66, 0.62, 0.70],
-        Biome::Desert => mix(st.cliff, [0.9, 0.6, 0.5], 0.3),
-        // granite domes, dusty mauve in the haze
-        Biome::CottonSavanna => [0.66, 0.56, 0.54],
-        Biome::Autumn => [0.62, 0.48, 0.52],
-        // bare pale limestone islands and mountains (Pag, Velebit) in the sea haze
-        Biome::Croatia => [0.74, 0.73, 0.70],
-        _ => [0.42, 0.55, 0.62],
-    };
-    // Croatian Coast: where the terrain's edge lies under the sea the hills become a chain of
-    // islands rising from the water; where it is mountain they carry the mountain on.
-    // Per ring vertex: how much it is land (0 sea .. 1 land) and the terrain edge height.
-    let croatia = track.biome == Biome::Croatia;
-    let water = track.water_level.unwrap_or(0.0);
-    let (landness, edge_h): (Vec<f32>, Vec<f32>) = if croatia {
-        let raw: Vec<(f32, f32)> = (0..segs)
-            .map(|i| {
-                let a = i as f32 / segs as f32 * std::f32::consts::TAU;
-                let d = Vec3::new(a.cos(), 0.0, a.sin());
-                let mut h = f32::MIN;
-                for k in [0.9f32, 0.95, 0.99] {
-                    let p = center + d * rect_dist(a) / 1.02 * k;
-                    h = h.max(hf.height(p.x, p.z));
-                }
-                (smoothstep(water + 1.0, water + 10.0, h), h.max(water))
-            })
-            .collect();
-        // smoothed round the ring so coast and mountain fade into each other
-        (0..segs)
-            .map(|i| {
-                let (mut l, mut e) = (0.0, 0.0);
-                for k in -5i32..=5 {
-                    let r = raw[(i as i32 + k).rem_euclid(segs as i32) as usize];
-                    l += r.0;
-                    e += r.1;
-                }
-                (l / 11.0, e / 11.0)
-            })
-            .unzip()
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    for (li, &(dist, hs, hz, freq)) in layers.iter().enumerate() {
-        m.begin_chunk();
-        let lseed = seed + li as u32 * 31;
-        let h_at = |a: f32| -> f32 {
-            let n = noise::fbm(a.cos() * freq + 10.0, a.sin() * freq + 10.0, 4, lseed) * 0.5 + 0.5;
-            let ridged = 1.0 - (noise::fbm(a.cos() * freq * 1.7 + 3.0, a.sin() * freq * 1.7, 3, lseed + 5)).abs();
-            let mut h = (n * 0.7 + ridged * 0.3) * st.hill_amp * hs;
-            if track.biome == Biome::Desert && li == 1 {
-                // mesas: flat tops
-                h = (h / 26.0).round() * 26.0 + h * 0.15;
-            }
-            h + 8.0
-        };
-        // (top height, bottom height) of the ring at vertex i (Croatian Coast)
-        let coast_h = |i: usize, a: f32| -> (f32, f32) {
-            let i = i % segs;
-            let land = landness[i];
-            // islands: long humps with open sea between them; none on the nearest layer
-            let n = noise::fbm(a.cos() * freq * 0.9 + 50.0, a.sin() * freq * 0.9, 3, lseed + 77);
-            let (thr, tall) = [(-0.1, 0.22), (0.0, 0.26), (9.0, 0.0)][li];
-            let isl = smoothstep(thr, thr + 0.3, n);
-            let island = isl * (0.35 + 0.65 * (1.0 - (noise::fbm(a.cos() * freq * 3.0, a.sin() * freq * 3.0, 2, lseed + 9)).abs())) * st.hill_amp * hs * tall;
-            let h_sea = water - 3.0 + (island + 3.0) * isl;
-            let h_land = edge_h[i] + (h_at(a) - 8.0) * 0.9 + 6.0;
-            let top = h_sea + (h_land - h_sea) * land;
-            let bottom = (water - 3.0) + (edge_h[i] - 8.0 - (water - 3.0)) * land;
-            (top, bottom)
-        };
-        let base = match (li, track.biome) {
-            // taiga: dark spruce-covered hills dusted with snow, all the way to the horizon
-            (1, Biome::Taiga) => mix(far_c, st.leaves[0], 0.4),
-            (_, Biome::Taiga) if li > 1 => mix(st.leaves[0], st.ground_a, 0.25),
-            // birch woods to the horizon: mauve twig haze over the snow
-            (1, Biome::BirchForest) => mix(far_c, st.leaves[0], 0.3),
-            (_, Biome::BirchForest) if li > 1 => mix(st.leaves[0], st.ground_a, 0.45),
-            (0, _) => far_c,
-            (1, _) => mix(far_c, st.ground_a, 0.45),
-            _ => mix(st.ground_a, st.leaves[0], 0.35),
-        };
-        let col_low = mix(shade(base, 0.85), haze, hz + 0.08);
-        let col_high = mix(base, haze, hz);
-        let snow = track.biome == Biome::Snow || (li == 0 && !matches!(track.biome, Biome::Desert | Biome::Coast | Biome::CottonSavanna | Biome::Croatia));
-        for i in 0..segs {
-            let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
-            let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
-            let d0 = Vec3::new(a0.cos(), 0.0, a0.sin());
-            let d1 = Vec3::new(a1.cos(), 0.0, a1.sin());
-            let (h0, h1) = (h_at(a0), h_at(a1));
-            // `dist` is the layer's offset beyond the terrain edge in this direction
-            let (r0a, r1a) = (rect_dist(a0) + dist, rect_dist(a1) + dist);
-            let ((h0, b0), (h1, b1)) = if croatia { (coast_h(i, a0), coast_h(i + 1, a1)) } else { ((h0, -30.0), (h1, -30.0)) };
-            let top0 = center + d0 * r0a + Vec3::Y * h0;
-            let top1 = center + d1 * r1a + Vec3::Y * h1;
-            // halfway up the slope (islands and coast mountains: from their own foot)
-            let mid_y = |h: f32, b: f32| if croatia { b + (h - b) * 0.55 } else { h * 0.45 };
-            let mid0 = center + d0 * (r0a - 25.0) + Vec3::Y * mid_y(h0, b0);
-            let mid1 = center + d1 * (r1a - 25.0) + Vec3::Y * mid_y(h1, b1);
-            let bot0 = center + d0 * (r0a - 50.0) + Vec3::Y * b0;
-            let bot1 = center + d1 * (r1a - 50.0) + Vec3::Y * b1;
-            let peak = |h: f32| -> [f32; 3] {
-                let t = smoothstep(st.hill_amp * hs * 0.55, st.hill_amp * hs * 0.85, h);
-                if snow && li == 0 { mix(col_high, mix([0.97, 0.97, 1.0], haze, hz * 0.6), t) } else { col_high }
-            };
-            let n = Vec3::Y;
-            let (cl, cm0, cm1) = (rgb(col_low), rgb(mix(col_low, col_high, 0.6)), rgb(mix(col_low, col_high, 0.6)));
-            m.tri_smooth([(bot0, n, cl), (mid1, n, cm1), (bot1, n, cl)]);
-            m.tri_smooth([(bot0, n, cl), (mid0, n, cm0), (mid1, n, cm1)]);
-            m.tri_smooth([(mid0, n, cm0), (top1, n, rgb(peak(h1))), (mid1, n, cm1)]);
-            m.tri_smooth([(mid0, n, cm0), (top0, n, rgb(peak(h0))), (top1, n, rgb(peak(h1)))]);
-        }
-    }
-    m
-}
-
 /// Flat fogged ground beyond the terrain edge (dry biomes have no sea there), so the far
 /// hills sit on land instead of floating over the sky dome's haze.
 fn apron_mesh(track: &Track) -> MeshBuilder {
@@ -1995,7 +1925,7 @@ impl Scene {
         let road = gpu.upload(&road_mesh(track, &painter));
         let structures = gpu.upload(&structures_mesh(track));
         let props = prop_tiles(track, gpu);
-        let detail = gpu.upload(&detail_mesh(track, &painter));
+        let detail = gpu.upload(&detail_mesh(track, &painter, if super::quality().is_max() { 2.4 } else { 1.0 }));
         let sky = gpu.upload(&sky_dome());
         let clouds = gpu.upload(&clouds_mesh(track, st));
         let hills = gpu.upload(&hills_mesh(track, st));
@@ -2101,14 +2031,14 @@ impl Scene {
         // the far hills always show through normal haze, but not through thick fog
         let env = &self.env;
         let fog_max = 0.62 + 0.38 * gpu.weather().murk();
-        gpu.draw(&self.hills, view, env, Mat4::IDENTITY, &DrawParams { unlit: 0.6 * (1.0 - 0.85 * env.night), fog: true, fog_max, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
+        gpu.draw(&self.hills, view, env, Mat4::IDENTITY, &DrawParams { unlit: 0.30 * (1.0 - 0.85 * env.night), fog: true, fog_max, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
     }
 
     /// Terrain tiles around `lod_eye`; `min_lod` > 0 skips the finest meshes (mirror, shadows)
     fn draw_terrain(&self, gpu: &mut Gpu, view: &View, lod_eye: Vec3, min_lod: usize) {
         let env = self.env;
-        // rice terraces: the terrain carries per-triangle gloss in vertex alpha (flooded paddies)
-        let terrain_p = DrawParams { vertex_gloss: self.biome == Biome::RiceTerraces, material: Material::Ground, ..Default::default() };
+        // rice country: the terrain carries per-triangle gloss in vertex alpha (flooded paddies)
+        let terrain_p = DrawParams { vertex_gloss: matches!(self.biome, Biome::RiceTerraces | Biome::Philippines), material: Material::Ground, ..Default::default() };
         // nothing beyond the (weather-adjusted) fog wall
         let fog = gpu.weather().apply(&env).fog_density;
         let fog_out = if fog > 0.0 { 2.7 / fog } else { 1.0e5 };
@@ -2171,7 +2101,7 @@ impl Scene {
                 let t = oc / 0.55;
                 // moonlit puffs at night: dark blue-grey shapes against the stars
                 let g = (1.0 - 0.12 * t) * (1.0 - 0.86 * env.night);
-                gpu.draw(&self.clouds, view, &env, drift, &DrawParams { unlit: 0.55 + 0.45 * t, tint: [g, g * 1.02, g * (1.0 + 0.3 * env.night), 1.0], fog: false, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
+                gpu.draw(&self.clouds, view, &env, drift, &DrawParams { unlit: 0.74 + 0.26 * t, tint: [g, g * 1.02, g * (1.0 + 0.3 * env.night), 1.0], fog: false, cast_shadow: false, receive_shadow: false, ..Default::default() }, false);
             }
         }
         if !skip("hills") {
@@ -2199,7 +2129,7 @@ impl Scene {
             self.draw_props(gpu, view, view.eye, &DrawParams { rim: 0.35, material: Material::Props, ..Default::default() });
         }
         if !skip("detail") {
-            gpu.draw(&self.detail, view, &env, Mat4::IDENTITY, &DrawParams { cull_dist: DETAIL_DIST, material: Material::Props, ..ground }, false);
+            gpu.draw(&self.detail, view, &env, Mat4::IDENTITY, &DrawParams { cull_dist: if gpu.sky_has_clouds() { DETAIL_DIST * 1.6 } else { DETAIL_DIST }, material: Material::Props, ..ground }, false);
         }
     }
 

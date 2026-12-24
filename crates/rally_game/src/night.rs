@@ -192,6 +192,11 @@ impl Night {
                         let lz = -0.38 * p.scale;
                         Some(PostLight { head: p.pos + Vec3::new(s * lz, 1.13 * p.scale, c * lz), dir: Vec3::NEG_Y, range: 5.0, kind: Glow::Festive })
                     }
+                    // star lanterns of the Philippine Province
+                    rally_core::track::PropKind::Parol => {
+                        let l = crate::models::PAROL_STAR * p.scale;
+                        Some(PostLight { head: p.pos + Vec3::new(s * l.z, l.y, c * l.z), dir: Vec3::NEG_Y, range: 7.0, kind: Glow::Festive })
+                    }
                     _ => None,
                 }
             }))

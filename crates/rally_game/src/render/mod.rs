@@ -3,6 +3,7 @@ pub mod debug;
 pub use debug::{debug_skip, perf_legacy};
 pub mod dynres;
 pub mod gpu;
+pub mod horizon;
 pub mod maxfx;
 pub mod mesh;
 pub mod perf;

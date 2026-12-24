@@ -113,7 +113,13 @@ varying vec3 v_normal;
 varying vec3 v_world;
 varying vec3 v_shadow;
 varying float v_ao;
+#ifdef MAXQ
+// samplers are `lowp` by default, and some drivers then hand depth over as half floats
+// (steps of 1/2048: 12 cm in the shadow map, whole rows of the screen in the scene depth)
+uniform highp sampler2D shadow_map;
+#else
 uniform sampler2D shadow_map;
+#endif
 uniform vec3 sun_dir;
 uniform vec3 sun_color;
 uniform vec3 sky_amb;
@@ -176,7 +182,7 @@ float shadow_bilinear(vec3 sc, float slope) {
 #ifdef MAXQ
 varying vec3 v_local;
 varying float v_sway;
-uniform sampler2D shadow_far;
+uniform highp sampler2D shadow_far;
 uniform sampler2D noise_tex; // r fbm, g fine grain, b cell distance (pebbles), a cell id
 uniform mat4 shadow_mat;
 uniform mat4 shadow_mat2;
@@ -195,7 +201,8 @@ vec2 vogel(float i, float n, float rot) {
 float shadow_soft(vec3 sc, float slope, vec3 n) {
     float texel = params3.z;
     float per_m = texel / maxp.w; // uv per metre
-    float z = sc.z - params4.y * slope;
+    // thin things that move in the wind (flags, leaves) would shade themselves
+    float z = sc.z - params4.y * slope - (v_sway > 0.02 ? 0.00045 : 0.0);
     float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
     vec3 r0 = vec3(shadow_mat[0][0], shadow_mat[1][0], shadow_mat[2][0]);
     vec3 r1 = vec3(shadow_mat[0][1], shadow_mat[1][1], shadow_mat[2][1]);
@@ -214,13 +221,13 @@ float shadow_soft(vec3 sc, float slope, vec3 n) {
     }
     if (bn < 0.5) { return 1.0; }
     float gap = max(z - bsum / bn, 0.0) * 520.0; // metres from the caster to here
-    float w = clamp(gap * 0.05, 0.035, 0.55) * per_m;
+    float w = clamp(gap * 0.045, 0.035, 0.36) * per_m;
     float sum = 0.0;
-    for (int i = 0; i < 16; i++) {
-        vec2 o = vogel(float(i), 16.0, rot) * w;
+    for (int i = 0; i < 24; i++) {
+        vec2 o = vogel(float(i), 24.0, rot) * w;
         sum += step(z + dot(grad, o), unpack_depth(texture2D(shadow_map, sc.xy + o)));
     }
-    return sum / 16.0;
+    return sum / 24.0;
 }
 
 // Far cascade: everything beyond the near map, one bilinear compare
@@ -286,6 +293,10 @@ void main() {
         // little bumps in the light
         float e = 0.006;
         vec2 bump = vec2(texture2D(noise_tex, q2 * 0.17 + vec2(e, 0.0)).r - n2.r, texture2D(noise_tex, q2 * 0.17 + vec2(0.0, e)).r - n2.r);
+        if (mat < 1.5 && params4.z > 0.5) {
+            // no grass on the water of the rice fields
+            near *= 1.0 - smoothstep(0.25, 0.6, (1.0 - v_color.a) / 0.8);
+        }
         if (mat < 1.5) {
             float blades = (texture2D(noise_tex, q * 0.23).g + texture2D(noise_tex, q2 * 0.41).g) * 0.5;
             base *= 1.0 + ((blades - 0.5) * 0.75 + (n2.r - 0.5) * 0.24) * near * (1.0 - 0.8 * white);
@@ -315,7 +326,9 @@ void main() {
         float l1 = texture2D(noise_tex, v_world.xz * 0.23 + v_world.y * 0.17).r;
         vec4 l2 = texture2D(noise_tex, vec2(v_world.x * 0.105 + v_world.z * 0.083, v_world.y * 0.125 - v_world.z * 0.05));
         float near = 1.0 - smoothstep(25.0, 110.0, cam_d);
-        base *= 1.0 + (l1 - 0.5) * 0.30 + ((l2.b - 0.45) * 0.26 + (l2.a - 0.5) * 0.22) * near;
+        // (flags, cloth and blossom sway too, but stay plain)
+        float leafy = smoothstep(-0.10, 0.05, base.g - max(base.r, base.b));
+        base *= 1.0 + ((l1 - 0.5) * 0.30 + ((l2.b - 0.45) * 0.26 + (l2.a - 0.5) * 0.22) * near) * (0.12 + 0.88 * leafy);
     }
 #endif
     if (params.y < 0.5) {
@@ -579,35 +592,54 @@ uniform vec4 params3; // x aurora, y fair-weather cloud cover (MAXQ)
 
 #ifdef MAXQ
 uniform sampler2D noise_tex;
+// the big shapes; the fine frizz is looked up once per pixel, or it would tear between steps
 float cloud_field(vec2 p) {
-    return texture2D(noise_tex, p).r * 0.52 + texture2D(noise_tex, p * 2.7 + 0.37).r * 0.30 + texture2D(noise_tex, p * 7.3 + 0.71).r * 0.13 + texture2D(noise_tex, p * 19.0 + 0.13).r * 0.05;
+    return texture2D(noise_tex, p).r * 0.62 + texture2D(noise_tex, p * 2.3 + 0.37).r * 0.38;
 }
-// Fair-weather cumulus: a flat-based layer whose tops swell with a noise field, marched front
-// to back so the puffs have real sides, lit from the sun's side. rgb premultiplied, a cover.
+// Fair-weather cumulus: a flat-based layer whose tops swell with a noise field. The view ray is
+// followed up through the layer to where it enters a cloud, so the puffs have real sides, lit
+// from the sun's side. rgb premultiplied, a cover.
 vec4 cumulus(vec3 d, vec3 light, vec3 dark, float cover, float time) {
-    const float TALL = 0.34;
+    const float TALL = 0.40;
     float inv = 1.0 / (d.y + 0.045);
     vec2 drift = time * vec2(0.00055, 0.00022);
-    vec2 sun2 = normalize(sun_dir.xz + 1e-4) * 0.020;
+    vec2 sun2 = normalize(sun_dir.xz + 1e-4) * 0.018;
     float th = mix(0.66, 0.44, cover);
-    vec3 acc = vec3(0.0);
+    vec2 p0 = d.xz * inv * 0.050 + drift;
+    float frizz = (texture2D(noise_tex, p0 * 6.1 + 0.71).r - 0.5) * 0.13 + (texture2D(noise_tex, p0 * 14.0 + 0.13).r - 0.5) * 0.05;
+    th -= frizz;
     float alpha = 0.0;
-    float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    for (int i = 0; i < 20; i++) {
-        float k = (float(i) + jit) / 20.0;
+    vec3 best = vec3(0.0); // field, plane position
+    float bk = 0.0;
+    float pk = 0.0;
+    float pd = -1.0;
+    for (int i = 0; i < 36; i++) {
+        float k = float(i) / 35.0;
         vec2 p = d.xz * ((1.0 + TALL * k) * inv) * 0.050 + drift;
         float f = cloud_field(p) - th;
-        float top = smoothstep(0.0, 0.17, f);
-        float dens = smoothstep(k - 0.14, k + 0.10, top) * smoothstep(0.0, 0.02, f);
-        if (dens > 0.004) {
-            float shade = cloud_field(p + sun2) - th - f; // thicker towards the sun = in shade
-            float l = clamp(0.30 + 0.62 * k - shade * 4.5 + 0.25 * (1.0 - top), 0.0, 1.0);
-            float a = dens * 0.27 * (1.0 - alpha);
-            acc += mix(dark, light, l) * a;
-            alpha += a;
+        float top = smoothstep(0.0, 0.19, f);
+        float dd = top - k;
+        if (dd > 0.0 && pd < 0.0 && i > 0) {
+            // between two steps: where exactly the ray goes in
+            k = mix(pk, k, pd / (pd - dd));
+            p = d.xz * ((1.0 + TALL * k) * inv) * 0.050 + drift;
+            f = cloud_field(p) - th;
+            top = smoothstep(0.0, 0.19, f);
         }
+        float a = smoothstep(-0.16, 0.0, dd) * smoothstep(0.0, 0.34, top);
+        if (a > alpha) {
+            alpha = a;
+            best = vec3(f, p);
+            bk = k;
+        }
+        if (dd > 0.0 && a > 0.97) { break; }
+        pk = k;
+        pd = dd;
     }
-    return vec4(acc, alpha);
+    if (alpha < 0.004) { return vec4(0.0); }
+    float shade = cloud_field(best.yz + sun2) - th - best.x; // thicker towards the sun = in shade
+    float l = clamp(0.44 + 0.56 * bk - shade * 4.2 - smoothstep(0.05, 0.30, best.x) * (1.0 - bk) * 0.22 + frizz * 0.8, 0.0, 1.0);
+    return vec4(mix(dark, light, l) * alpha, alpha);
 }
 #endif
 
@@ -1081,7 +1113,7 @@ pub const AO_FS: &str = concat!(
     r#"
 varying vec2 v_uv;
 varying vec2 v_local;
-uniform sampler2D tex; // depth
+uniform highp sampler2D tex; // depth (`highp`: see shadow_map)
 uniform vec4 texel;    // xy depth texel (uv), zw near / far plane
 uniform vec4 proj;     // xy tan(half fov) x / y, zw viewport size in uv
 uniform vec4 bounds;   // the viewport's uv rect (min, max)
@@ -1091,8 +1123,10 @@ float view_z(vec2 uv) {
     return 2.0 * texel.z * texel.w / (texel.w + texel.z - d * (texel.w - texel.z));
 }
 vec3 view_pos(vec2 uv) {
-    // on the depth texel's own centre: anything else tilts flat ground into self-shading
-    uv = (floor(uv / texel.xy) + 0.5) * texel.xy;
+    // on the depth texel's own centre: anything else tilts flat ground into self-shading.
+    // (This target is half size, so its pixels sit exactly on texel borders: the quarter
+    // keeps rounding from choosing now one side, now the other.)
+    uv = (floor(uv / texel.xy + 0.25) + 0.5) * texel.xy;
     float z = view_z(uv);
     vec2 ndc = (uv - bounds.xy) / proj.zw * 2.0 - 1.0;
     return vec3(ndc * proj.xy * z, -z);
@@ -1125,11 +1159,12 @@ void main() {
         vec2 q = clamp(uv + vec2(cos(a) * asp, sin(a)) * k * ruv, bounds.xy, bounds.zw);
         vec3 v = view_pos(q) - p;
         float vv = dot(v, v);
-        float vn = dot(v, n) - 0.02 - z * 0.0016;
+        // only what rises clearly above the surface: the creases of a low-poly road don't count
+        float vn = dot(v, n) - 0.02 - z * 0.0016 - 0.06 * sqrt(vv);
         float fall = max(1.0 - vv / (radius * radius), 0.0);
         sum += fall * fall * max(vn, 0.0) / (vv + 0.02) * radius;
     }
-    float ao = clamp(1.0 - sum * 0.20, 0.0, 1.0);
+    float ao = clamp(1.0 - sum * 0.24, 0.0, 1.0);
     ao = mix(ao, 1.0, smoothstep(60.0, 150.0, z));
     gl_FragColor = vec4(ao, pk, 1.0);
 }
@@ -1170,7 +1205,7 @@ pub const SHAFTS_FS: &str = concat!(
     r#"
 varying vec2 v_uv;
 varying vec2 v_local;
-uniform sampler2D tex; // depth
+uniform highp sampler2D tex; // depth (`highp`: see shadow_map)
 uniform vec4 texel;    // xy sun position (0..1 in the viewport), z aspect, w strength
 uniform vec4 proj;     // rgb colour
 uniform vec4 bounds;   // the viewport's uv rect (min, max)

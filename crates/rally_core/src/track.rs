@@ -348,6 +348,26 @@ pub enum PropKind {
     Lantern,
     /// Red wooden sleigh; variant 1 is loaded with presents. Runners along local X
     Sleigh,
+    // --- more of the Philippine Province
+    /// Clump of tall bamboo: arching culms with feathery tips (~9 m at scale 1)
+    Bamboo,
+    /// Mango tree: a broad, dense, dark-green dome hung with golden fruit (~8 m at scale 1)
+    MangoTree,
+    /// Bougainvillea bush spilling over in magenta, orange or white (variant)
+    Bougainvillea,
+    /// Tricycle: a motorbike with a painted, roofed sidecar, parked (variant picks the paint)
+    Tricycle,
+    /// Banderitas strung across the road between bamboo poles at local x = ±5 m * scale
+    /// (like Gantry; the strings hang ~5 m over the road)
+    Banderitas,
+    /// Star-shaped paper lantern (parol) on a bamboo pole; glows at night
+    Parol,
+    /// Barangay basketball hoop: backboard on a coconut-wood post, the court in front (-Z)
+    BasketHoop,
+    /// Concrete waiting shed by the road, open towards it (-Z)
+    WaitingShed,
+    /// Bangka: outrigger boat afloat (stands on the water level; variant picks the trim)
+    Bangka,
 }
 
 /// Lamp head position on a `PropKind::LampPost` in prop-local metres (before scale)
@@ -375,6 +395,7 @@ impl PropKind {
             PropKind::Camper | PropKind::HayWagon | PropKind::Boat => 2.4 * scale,
             PropKind::StoneWall => 1.0 * scale,
             PropKind::Sleigh => 1.2 * scale,
+            PropKind::Tricycle => 1.9 * scale,
             _ => 6.0 * scale.max(1.0),
         }
     }
@@ -630,6 +651,13 @@ fn natural_height(style: &BiomeStyle, biome: Biome, seed: u32, x: f32, z: f32) -
         }
         _ => base + detail,
     }
+}
+
+/// Philippine Province: 0..1 how much the flat ground at (x, z) belongs to flooded rice
+/// fields. Shared by the prop placement (here) and the ground painter (scene.rs), so the water
+/// lies exactly where the rice grows.
+pub fn province_paddies(seed: u32, x: f32, z: f32) -> f32 {
+    smoothstep(-0.02, 0.10, noise::fbm(x * 0.0085, z * 0.0085, 2, seed ^ 0x9ADD))
 }
 
 /// Cotton Savanna fields: the land is cut into rectangular parcels (~44 x 32 m) on a grid
@@ -2327,6 +2355,7 @@ impl<'a> PropPlacer<'a> {
             pp.circuit_furniture(rng);
             pp.set_pieces(rng);
             pp.scatter(rng, noise_seed);
+            pp.province_greenery();
             return pp.props;
         }
         if pp.open() {
@@ -2355,7 +2384,244 @@ impl<'a> PropPlacer<'a> {
             pp.jump_crowds(rng);
         }
         pp.jump_cones();
+        pp.province_paddies();
+        pp.province_greenery();
+        pp.barangay();
+        pp.bangkas();
         pp.props
+    }
+
+    // The four `province_*` / `barangay` steps dress the two Philippine biomes. They run last
+    // and draw from their own generators: everything placed before them stays where it was.
+
+    fn province_rng(&self, salt: u64) -> Rng {
+        Rng::new(self.t.params.seed ^ salt)
+    }
+
+    /// Anything solid or built within `r` of `p` (roadside grass and flowers don't count)
+    fn crowded(&self, p: Vec3, r: f32) -> bool {
+        self.props.iter().any(|q| {
+            let small = q.radius <= 0.0 && matches!(q.kind, PropKind::Grass | PropKind::Flowers | PropKind::Mushroom | PropKind::Rock | PropKind::Cone);
+            let own = match q.kind {
+                PropKind::RicePaddy => 3.4,
+                PropKind::Tent | PropKind::Camper | PropKind::Picnic | PropKind::MarshalPost | PropKind::TimingHut => 2.5,
+                _ => q.radius,
+            };
+            !small && (q.pos.x - p.x).abs() < r + own && (q.pos.z - p.z).abs() < r + own && Vec2::new(q.pos.x - p.x, q.pos.z - p.z).length() < r + own
+        })
+    }
+
+    /// `p` is dry, `gap` metres clear of the verge and at least `room` from everything solid
+    fn free_spot(&self, p: Vec3, gap: f32, room: f32) -> bool {
+        self.t.terrain.contains(p.x, p.z) && self.clearance(p) > gap && !self.under_water(p.y, 0.35) && !self.blocked(p, room * 0.5) && !self.crowded(p, room)
+    }
+
+    /// Philippine Province: flooded rice fields on the level ground near the road
+    fn province_paddies(&mut self) {
+        if self.t.biome != Biome::Philippines {
+            return;
+        }
+        let mut rng = self.province_rng(0x9ADD);
+        let t = self.t;
+        let seed = t.params.seed as u32;
+        let hf = &t.terrain;
+        let size = hf.size();
+        let (sx, sz) = (7.4, 4.4);
+        let mut found: Vec<(Vec3, f32, u8)> = Vec::new();
+        for iz in 0..(size.y / sz) as i32 {
+            for ix in 0..(size.x / sx) as i32 {
+                let (x, z) = (hf.origin.x + (ix as f32 + 0.5) * sx, hf.origin.y + (iz as f32 + 0.5) * sz);
+                if t.road_distance(x, z) > 95.0 || province_paddies(seed, x, z) < 0.9 {
+                    continue;
+                }
+                let (y, n) = hf.sample(x, z);
+                // the whole field sits on level ground
+                let level = [(-3.4f32, -1.9f32), (3.4, -1.9), (-3.4, 1.9), (3.4, 1.9)].iter().all(|(a, b)| (hf.height(x + a, z + b) - y).abs() < 0.28);
+                let p = Vec3::new(x, y, z);
+                if n.y < 0.99 || !level || !self.free_spot(p, 5.5, 2.6) {
+                    continue;
+                }
+                let ripe = noise::value2(x * 0.012, z * 0.012, seed ^ 0x71FE) > 0.4;
+                found.push((p + Vec3::Y * 0.04, if rng.chance(0.5) { 0.0 } else { std::f32::consts::PI }, if ripe { 2 } else { rng.chance(0.45) as u8 }));
+            }
+        }
+        for (p, yaw, variant) in found {
+            self.push(PropKind::RicePaddy, p, yaw, 1.0, 0.0, variant);
+        }
+    }
+
+    /// Coconut palms lining the road, bamboo leaning over it, mango trees, bougainvillea
+    fn province_greenery(&mut self) {
+        let biome = self.t.biome;
+        if !matches!(biome, Biome::Philippines | Biome::RiceTerraces) {
+            return;
+        }
+        let lowland = biome == Biome::Philippines;
+        let mut rng = self.province_rng(0xC0C0);
+        let seed = self.t.params.seed as u32;
+        // circuits: everything stands well behind the barriers
+        let back = if self.circuit() { 20.0 } else { 0.0 };
+        let n = self.n() as isize;
+        let mut i = 12;
+        while lowland && i < n - 12 {
+            // avenues of palms, in stretches
+            if noise::value2(i as f32 * 0.011, 3.3, seed ^ 0xC0C0) < 0.05 {
+                i += 5;
+                continue;
+            }
+            for side in [-1.0f32, 1.0] {
+                let p = self.beside(i, side * (self.edge(i) + back + rng.range(6.4, 9.0)), rng.range(-2.5, 2.5));
+                if rng.chance(0.8) && self.free_spot(p, 6.0 + back, 3.0) {
+                    let scale = rng.range(0.95, 1.4);
+                    self.push(PropKind::Palm, p, rng.range(0.0, 6.28), scale, 0.45, rng.range_i(0, 6) as u8);
+                }
+            }
+            i += rng.range_i(6, 10) as isize;
+        }
+        // (kind, mean spacing in samples, distance from the verge, room, radius, scale)
+        let mut row = |kind: PropKind, step: i32, near: f32, far: f32, room: f32, radius: f32, (s0, s1): (f32, f32)| {
+            let mut i = 10 + rng.range_i(0, step) as isize;
+            while i < n - 10 {
+                let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+                let p = self.beside(i, side * (self.edge(i) + back + rng.range(near, far)), 0.0);
+                let scale = rng.range(s0, s1);
+                if self.free_spot(p, near * 0.85 + back, room) {
+                    self.push(kind, p, rng.range(0.0, 6.28), scale, radius * scale, rng.range_i(0, 6) as u8);
+                }
+                i += rng.range_i(step / 2, step * 3 / 2) as isize;
+            }
+        };
+        if lowland {
+            row(PropKind::Bamboo, 34, 5.5, 11.0, 2.6, 0.9, (0.8, 1.15));
+            row(PropKind::MangoTree, 60, 9.0, 18.0, 4.5, 0.6, (0.85, 1.2));
+            row(PropKind::Bougainvillea, 22, 2.4, 7.0, 1.4, 0.0, (0.7, 1.15));
+            row(PropKind::Banana, 20, 3.5, 11.0, 1.6, 0.0, (0.9, 1.35));
+        } else {
+            row(PropKind::Bamboo, 46, 5.5, 12.0, 2.6, 0.9, (0.75, 1.05));
+            row(PropKind::Bougainvillea, 50, 2.4, 6.0, 1.4, 0.0, (0.6, 0.95));
+        }
+    }
+
+    /// Village life round the huts: banderitas over the road, tricycles, parols, a basketball
+    /// hoop, bougainvillea at the door, and now and then a waiting shed on the way
+    fn barangay(&mut self) {
+        let biome = self.t.biome;
+        if !matches!(biome, Biome::Philippines | Biome::RiceTerraces) {
+            return;
+        }
+        let lowland = biome == Biome::Philippines;
+        let mut rng = self.province_rng(0xBA9A);
+        let huts: Vec<Prop> = self.props.iter().filter(|p| p.kind == PropKind::BahayKubo).copied().collect();
+        let mut hoops: Vec<Vec3> = Vec::new();
+        for h in &huts {
+            let q = self.t.query(h.pos, None);
+            let i = q.index as isize;
+            // `front` = out of the door (local -Z), `right` = along the house front
+            let (sn, cs) = h.rot_y.sin_cos();
+            let (front, right) = (Vec3::new(-sn, 0.0, -cs), Vec3::new(cs, 0.0, -sn));
+            let on_ground = |pp: &Self, d: Vec3| Vec3::new(h.pos.x + d.x, pp.ground(h.pos.x + d.x, h.pos.z + d.z), h.pos.z + d.z);
+            for k in [-1.0f32, 1.0] {
+                let p = on_ground(self, right * k * rng.range(3.4, 4.4) + front * rng.range(0.5, 2.6));
+                if rng.chance(0.75) && self.free_spot(p, 1.5, 0.8) {
+                    self.push(PropKind::Bougainvillea, p, rng.range(0.0, 6.28), rng.range(0.7, 1.0), 0.0, rng.range_i(0, 3) as u8);
+                }
+            }
+            if lowland && rng.chance(0.7) {
+                let p = on_ground(self, front * 4.2 + right * if rng.chance(0.5) { 2.2 } else { -2.2 });
+                if self.free_spot(p, 1.2, 0.7) {
+                    self.push(PropKind::Parol, p, h.rot_y, 1.0, 0.0, rng.range_i(0, 4) as u8);
+                }
+            }
+            if lowland && q.dist < 45.0 && rng.chance(0.5) {
+                // parked along the road in front of the house
+                let p = on_ground(self, front * rng.range(4.8, 6.0) + right * rng.range(-5.0, 5.0));
+                if self.free_spot(p, 3.4, 1.6) {
+                    let dir = if rng.chance(0.5) { 1.0 } else { -1.0 };
+                    self.push(PropKind::Tricycle, p, yaw_facing(-self.fwd(i) * dir), 1.0, 1.0, rng.range_i(0, 5) as u8);
+                }
+            }
+            if lowland && hoops.iter().all(|o| o.distance(h.pos) > 90.0) {
+                for k in [-1.0f32, 1.0] {
+                    let p = on_ground(self, right * k * 8.5);
+                    let court = p + front * 3.5;
+                    let court = Vec3::new(court.x, self.ground(court.x, court.z), court.z);
+                    if (court.y - p.y).abs() < 0.35 && self.free_spot(p, 7.0, 1.5) && self.free_spot(court, 3.2, 3.2) {
+                        self.push(PropKind::BasketHoop, p, h.rot_y, 1.0, 0.25, rng.range_i(0, 3) as u8);
+                        self.keep_out.push((Vec2::new(court.x, court.z), 3.5));
+                        hoops.push(h.pos);
+                        break;
+                    }
+                }
+            }
+        }
+        if !lowland {
+            return;
+        }
+        let n = self.n() as isize;
+        // banderitas wherever the road runs between a few houses, and after the start
+        let mut last = -100isize;
+        for i in 8..n - 12 {
+            let s = self.smp(i);
+            let homes = huts.iter().filter(|h| h.pos.distance(s.pos) < 42.0).count();
+            let start = !self.open() && matches!(i, 14 | 24 | 34);
+            if (homes >= 3 || start) && i - last >= 10 && s.curvature.abs() < 1.0 / 60.0 {
+                let half = self.edge(i) + 1.4;
+                let r = Self::flat_right(&s);
+                // both poles have to find ground near road level
+                let foot = |k: f32| self.ground(s.pos.x + r.x * half * k, s.pos.z + r.z * half * k) - s.pos.y;
+                let roomy = [-1.0f32, 1.0].iter().all(|&k| foot(k).abs() < 1.6 && !self.crowded(s.pos + r * half * k, 0.8));
+                if roomy {
+                    let p = Vec3::new(s.pos.x, self.ground(s.pos.x, s.pos.z), s.pos.z);
+                    self.push(PropKind::Banderitas, p, yaw_along(-r), half / 5.0, 0.0, rng.range_i(0, 4) as u8);
+                    last = i;
+                }
+            }
+        }
+        // waiting sheds, a few minutes' walk apart
+        let mut i = 90 + rng.range_i(0, 120) as isize;
+        while i < n - 40 {
+            let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+            let p = self.beside(i, side * (self.edge(i) + 5.6), 0.0);
+            if self.smp(i).curvature.abs() < 1.0 / 80.0 && self.free_spot(p, 4.6, 2.8) {
+                let to_road = Self::flat_right(&self.smp(i)) * -side;
+                self.push(PropKind::WaitingShed, p, yaw_facing(-to_road), 1.0, 2.0, rng.range_i(0, 3) as u8);
+                i += 420;
+            } else {
+                i += 12;
+            }
+        }
+    }
+
+    /// Outrigger boats on the bays and rivers of the Philippine Province
+    fn bangkas(&mut self) {
+        if self.t.biome != Biome::Philippines {
+            return;
+        }
+        let Some(w) = self.t.water_level else { return };
+        let mut rng = self.province_rng(0xB04A);
+        let hf = &self.t.terrain;
+        let want = ((self.t.length / 160.0) as usize).clamp(6, 40);
+        let mut placed: Vec<Vec3> = Vec::new();
+        for _ in 0..3000 {
+            if placed.len() >= want {
+                break;
+            }
+            let x = hf.origin.x + rng.range(0.04, 0.96) * hf.size().x;
+            let z = hf.origin.y + rng.range(0.04, 0.96) * hf.size().y;
+            if !(14.0..220.0).contains(&self.t.road_distance(x, z)) {
+                continue;
+            }
+            let p = Vec3::new(x, w, z);
+            let afloat = (0..6).all(|k| {
+                let a = k as f32 * 1.047;
+                self.ground(x + a.cos() * 4.0, z + a.sin() * 4.0) < w - 0.45
+            });
+            if !afloat || placed.iter().any(|q| q.distance(p) < 16.0) {
+                continue;
+            }
+            self.push(PropKind::Bangka, p, rng.range(0.0, 6.28), rng.range(0.9, 1.15), 0.0, rng.range_i(0, 5) as u8);
+            placed.push(p);
+        }
     }
 
     fn n(&self) -> usize {

@@ -3,6 +3,8 @@
 //!   SHOW=cars  OUT=/tmp/cars.png  xvfb-run -a -s "-screen 0 1600x900x24" cargo run --release -p rally_game --example showroom
 //!   SHOW=props BIOME=1 OUT=/tmp/props.png ...      (catalogue of every prop kind for a biome)
 //!   SHOW=stats ...                                  (vertex counts for cars + props on several tracks)
+//! With SHOW=props, KINDS=Palm,Bamboo picks kinds and COLS / GAP / ZOOM set columns, spacing (m) and how
+//! close the camera stands (1 = the whole catalogue in view), e.g. COLS=4 GAP=9 ZOOM=2.
 //! Optional: LIGHTS=1 renders the brake/head/reverse lenses lit.
 #![allow(dead_code)]
 mod render;
@@ -187,6 +189,10 @@ fn coplanar_fights(m: &MeshBuilder, eps: f32) -> (usize, Vec<String>) {
     (count, ex)
 }
 
+fn env_f32(name: &str, default: f32) -> f32 {
+    std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
+}
+
 pub fn catalogue(biome: Biome) -> Vec<Prop> {
     use PropKind::*;
     let filt = std::env::var("KINDS").ok();
@@ -194,12 +200,13 @@ pub fn catalogue(biome: Biome) -> Vec<Prop> {
         .into_iter()
         .filter(|(k, _)| filt.as_ref().map_or(true, |f| f.split(',').any(|n| n == format!("{:?}", k))))
         .collect();
-    let cols = 7;
+    let cols = env_f32("COLS", 7.0) as usize;
+    let gap = env_f32("GAP", 11.0);
     let mut v = Vec::new();
     for (i, (k, var)) in kinds.iter().enumerate() {
         let (cx, cz) = ((i % cols) as f32, (i / cols) as f32);
         let _ = Tree;
-        v.push(Prop { kind: *k, pos: vec3(-(cx - (cols - 1) as f32 * 0.5) * 11.0, 0.0, cz * 11.0), rot_y: 0.6, scale: 1.0, radius: 0.0, variant: *var });
+        v.push(Prop { kind: *k, pos: vec3(-(cx - (cols - 1) as f32 * 0.5) * gap, 0.0, cz * gap), rot_y: 0.6, scale: 1.0, radius: 0.0, variant: *var });
     }
     v
 }
@@ -384,16 +391,17 @@ async fn main() {
                     models::add_prop(&mut m, p, &style);
                 }
                 viewport(&mut gpu, 0.0, 0.0, sw, sh);
-                let rows = (props.len() as f32 / 7.0).ceil();
+                let rows = (props.len() as f32 / env_f32("COLS", 7.0)).ceil();
+                let gap = env_f32("GAP", 11.0);
                 let half: usize = std::env::var("HALF").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
                 let (z0, z1) = match half {
-                    0 => (0.0, (rows / 2.0).ceil() * 11.0 - 11.0),
-                    1 => ((rows / 2.0).ceil() * 11.0, rows * 11.0 - 11.0),
-                    _ => (0.0, rows * 11.0 - 11.0),
+                    0 => (0.0, (rows / 2.0).ceil() * gap - gap),
+                    1 => ((rows / 2.0).ceil() * gap, rows * gap - gap),
+                    _ => (0.0, rows * gap - gap),
                 };
                 let center = vec3(0.0, 1.5, (z0 + z1) * 0.5);
-                let span = z1 - z0 + 11.0;
-                let eye = center + vec3(0.0, 14.0 + span * 0.55, -22.0 - span * 0.6);
+                let span = z1 - z0 + gap;
+                let eye = center + vec3(0.0, 14.0 + span * 0.55, -22.0 - span * 0.6) / env_f32("ZOOM", 1.0);
                 let view = Mat4::look_at_rh(eye, center, Vec3::Y);
                 let proj = Mat4::perspective_rh_gl(45f32.to_radians(), sw / sh, 0.5, 400.0);
                 let v = View::new(view, proj, eye);

@@ -8,7 +8,7 @@ mod props;
 #[allow(unused_imports)]
 pub use car::{car_model, wheel_mesh, CarModel};
 #[allow(unused_imports)]
-pub use props::{add_prop, catalogue_kinds, christmas_lights, christmas_star};
+pub use props::{add_prop, catalogue_kinds, christmas_lights, christmas_star, far_palm, PAROL_STAR};
 
 /// Car paint palette (players can pick)
 pub const PAINTS: [[f32; 3]; 9] = [
